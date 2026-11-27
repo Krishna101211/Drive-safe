@@ -3,17 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "DriveSafe - voice-first driving assistant prototype (Hindi / English)",
+  "description": "DriveSafe - voice-first driving assistant (Hindi, English, Hinglish). Web UI; backend is FastAPI in backend/",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "start": "node server/index.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
-    "express": "^5.1.0",
-    "multer": "^2.0.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

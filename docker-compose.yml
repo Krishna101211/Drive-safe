@@ -1,9 +1,56 @@
+# DriveSafe: two containers, one command.
+#   docker compose up --build      then open  http://localhost:3000
+#
+# Works with NO .env file and NO keys: speech then uses the free browser engine and the app shows "key not set".
+# Keys (optional) go in .env, see .env.example. They stay inside the app container, never in the browser.
+
+name: drivesafe
+
 services:
-  app:
+  app:                       # FastAPI API + the built website
     build: .
     ports:
       - "3000:3000"
     environment:
-      # Optional. The app starts and works without this (it then shows "key not set" for Sarvam only).
-      - SARVAM_API_KEY=${SARVAM_API_KEY:-}
+      DATABASE_URL: postgresql+psycopg://drivesafe:${POSTGRES_PASSWORD:-drivesafe_local}@db:5432/drivesafe
+      SARVAM_API_KEY: ${SARVAM_API_KEY:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      STT_ORDER: ${STT_ORDER:-sarvam,groq}
+      TTS_PROVIDER: ${TTS_PROVIDER:-sarvam}
+      NLU_LLM_FALLBACK: ${NLU_LLM_FALLBACK:-true}
+      LIMIT_SARVAM_STT_CALLS_PER_DAY: ${LIMIT_SARVAM_STT_CALLS_PER_DAY:-150}
+      LIMIT_SARVAM_TTS_CHARS_PER_DAY: ${LIMIT_SARVAM_TTS_CHARS_PER_DAY:-3000}
+      LIMIT_GROQ_STT_CALLS_PER_DAY: ${LIMIT_GROQ_STT_CALLS_PER_DAY:-1500}
+      LIMIT_GROQ_LLM_CALLS_PER_DAY: ${LIMIT_GROQ_LLM_CALLS_PER_DAY:-800}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+      RELEASE: ${RELEASE:-v2}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/api/health', timeout=2)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
     restart: unless-stopped
+
+  db:                        # PostgreSQL: daily budgets, paid-once voice cache, anonymous usage counters
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: drivesafe
+      POSTGRES_USER: drivesafe
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-drivesafe_local}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U drivesafe -d drivesafe"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    # No "ports:" on purpose: only the app container can reach the database (and no clash with a local Postgres).
+
+volumes:
+  db-data:

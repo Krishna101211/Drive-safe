@@ -1,0 +1,36 @@
+# Runs on every push: website tests, backend tests, and the judges' check (docker compose up with NO keys).
+name: ci
+on: [push, pull_request]
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  api:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: backend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest
+
+  docker-no-keys:
+    runs-on: ubuntu-latest
+    needs: [web, api]
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up --build -d
+      - run: for i in $(seq 1 60); do curl -sf localhost:3000/api/health && exit 0; sleep 2; done; docker compose logs; exit 1
+      - run: curl -sf localhost:3000/ | grep -q DriveSafe
+      - run: curl -s -X POST localhost:3000/api/v1/speak -H 'content-type:application/json' -d '{"text":"x"}' | grep -q "key not set"
+      - if: always()
+        run: docker compose down -v

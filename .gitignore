@@ -8,3 +8,10 @@ android
 # private notes that contain real API keys - never commit
 api keys for env
 *.secret
+
+# python backend
+backend/.venv
+backend/data
+__pycache__/
+.pytest_cache/
+*.db
