@@ -4,3 +4,7 @@ dist
 .git
 android
 *.log
+
+# private notes that contain real API keys
+api keys for env
+*.secret
