@@ -1,0 +1,41 @@
+/* Copied from design/tokens.css (the source of truth). Keep both in sync. */
+/* DriveSafe "Monsoon Light" design tokens. See DESIGN_RULES.md before changing anything here. */
+@import url('https://fonts.googleapis.com/css2?family=Yatra+One&family=Hind:wght@400;500;600&display=swap');
+
+:root {
+  /* colour */
+  --ds-ivory: #FBF7F0;
+  --ds-white: #FFFFFF;
+  --ds-line: #E6DFD2;
+  --ds-ink: #1B1B2F;
+  --ds-muted: #5B5B73;
+  --ds-indigo: #4338CA;
+  --ds-indigo-soft: #6366F1;
+  --ds-indigo-tint: #EEF0FF;
+  --ds-leaf: #12A06A;
+  --ds-mango: #FFB627;
+  --ds-mango-text: #9A5B00;
+  --ds-off: #D9D1C3;
+  --ds-slate: #5B5B73;
+
+  --ds-orb-on: radial-gradient(circle at 30% 25%, #A5B4FC 0%, #6366F1 30%, #4338CA 65%, #12A06A 100%);
+  --ds-orb-error: radial-gradient(circle at 30% 25%, #FFE3A3 0%, #FFB627 55%, #F59E0B 100%);
+
+  /* type */
+  --ds-font-display: 'Yatra One', serif;
+  --ds-font-body: 'Hind', 'Noto Sans Devanagari', system-ui, sans-serif;
+
+  /* size */
+  --ds-orb: 112px;
+  --ds-halo: 196px;
+  --ds-switch-w: 132px;
+  --ds-switch-h: 62px;
+  --ds-btn-main: 72px;
+  --ds-btn-yesno: 96px;
+  --ds-target-min: 44px;
+
+  /* shape */
+  --ds-radius-card: 28px;
+  --ds-radius-btn: 24px;
+  --ds-radius-sheet: 32px 32px 0 0;
+}

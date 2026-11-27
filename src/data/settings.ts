@@ -1,30 +1,50 @@
-import type { LangCode } from '../core/types';
+import type { Profile, Vehicle } from '../core/types';
+
+/** हिन्दी | English (design). Hinglish speech is understood in both. */
+export type UiLang = 'hi' | 'en';
 
 export type Settings = {
-  lang: LangCode;
-  onboarded: boolean;
-  workApp: string;
+  lang: UiLang;
+  vehicle: Vehicle;
+  city: string;
+  home: string;
+  /** true = never call Sarvam/Groq (browser speech + device voice only) */
+  freeOnly: boolean;
   wakeRequired: boolean;
   threshold: number;
-  useSarvam: boolean;
 };
 
 export const DEFAULTS: Settings = {
-  lang: 'hi-IN',
-  onboarded: false,
-  workApp: 'swiggy',
+  lang: 'hi',
+  vehicle: 'bike',
+  city: 'Pune',
+  home: '',
+  freeOnly: false,
   wakeRequired: false,
-  threshold: 0.6,
-  useSarvam: true,
+  threshold: 0.5,
 };
 
-const KEY = 'drivesafe.settings.v1';
+export const CITIES = ['Pune', 'Mumbai', 'Bengaluru', 'Delhi', 'Hyderabad', 'Chennai', 'Kolkata', 'Ahmedabad', 'Jaipur', 'Lucknow'];
 
-/** localStorage can throw (private mode) or be missing (SSR/tests). Never let that crash the app. */
+const KEY = 'drivesafe.settings.v3';
+
+/** What the backend needs to know about the rider (see TurnRequest.profile). */
+export function toProfile(s: Settings): Profile {
+  return { city: s.city || null, vehicle: s.vehicle, home: s.home.trim() || null, places: [] };
+}
+
+/** Words that help speech-to-text spell local names correctly. */
+export function keyterms(s: Settings): string[] {
+  return [s.city].filter(Boolean);
+}
+
+/** localStorage can throw (private mode) or be missing (tests). Never let that crash the app. */
 export function loadSettings(): Settings {
   try {
     const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(KEY) : null;
-    return raw ? { ...DEFAULTS, ...JSON.parse(raw) } : { ...DEFAULTS };
+    const s = raw ? { ...DEFAULTS, ...JSON.parse(raw) } : { ...DEFAULTS };
+    if (s.lang !== 'hi' && s.lang !== 'en') s.lang = 'hi';
+    return s;
   } catch {
     return { ...DEFAULTS };
   }

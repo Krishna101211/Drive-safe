@@ -1,24 +1,32 @@
-import type { AppConfig } from '../core/types';
-
 /**
- * Everything that touches the operating system lives here, so the Android build can replace
- * this single file (see the plan, Phase 9 option C) without touching the rest of the code.
+ * Everything that touches the operating system lives here, so the Android build can replace this one file.
+ * Android uses the action's `android_uri` (google.navigation: / geo: / Maps URL) instead of `web_url`.
  */
 export const platformName = 'web';
 
-/** Plain web cannot check installed apps. The Android build overrides this with a real check. */
-export function isInstalled(_app: AppConfig): boolean | 'unknown' {
-  return 'unknown';
+/**
+ * Tries to open the app link (Google Maps, tel:, Telegram) in a NEW tab, so DriveSafe keeps listening here.
+ * Returns false when the browser blocked it: browsers only allow new tabs for a few seconds after a tap.
+ * Then the hand-off card shows "Open Maps" (one tap), or the rider allows pop-ups for this site once.
+ * tel: / sms: never need a tab: they hand over to the phone's dialer / SMS app.
+ */
+export function openUrl(url: string): boolean {
+  if (typeof window === 'undefined' || typeof window.open !== 'function') return false;
+  if (/^(tel|sms):/.test(url)) {
+    window.location.href = url; // dialer / SMS app; the page stays
+    return true;
+  }
+  try {
+    const w = window.open(url, '_blank');
+    if (!w) return false;
+    try { w.opener = null; } catch { /* cross-origin: fine */ }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-/** Best-effort hand-off. Browsers may block non-gesture navigations, so the UI always shows a tap button too. */
-export function openUrl(url: string): void {
-  if (typeof document === 'undefined') return;
-  const a = document.createElement('a');
-  a.href = url;
-  a.target = '_blank';
-  a.rel = 'noopener noreferrer';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
+/** Opens a link in THIS tab (never blocked). Only for a tap on "Open Maps" style buttons. */
+export function navigate(url: string): void {
+  if (typeof window !== 'undefined') window.location.assign(url);
 }

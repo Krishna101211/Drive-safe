@@ -1,186 +1,55 @@
-import type { LangCode, LanguageConfig } from './types';
+import type { Lang } from './types';
 
-export const LANGUAGES: LanguageConfig[] = [
-  { code: 'hi-IN', nativeName: 'हिन्दी', englishName: 'Hindi', enabled: true },
-  { code: 'en-IN', nativeName: 'English', englishName: 'English', enabled: true },
-  { code: 'mr-IN', nativeName: 'मराठी', englishName: 'Marathi', enabled: false },
-  { code: 'ta-IN', nativeName: 'தமிழ்', englishName: 'Tamil', enabled: false },
-  { code: 'kn-IN', nativeName: 'ಕನ್ನಡ', englishName: 'Kannada', enabled: false },
-];
-
-type Dict = Record<string, string>;
-
-/** Add a new language by adding one more entry here (and flipping `enabled` above). */
-const STRINGS: Record<'en' | 'hi', Dict> = {
+/**
+ * The few sentences the device says by itself (microphone / connection problems). Everything said during a
+ * conversation, and the status lines, come from the backend (backend/app/dialog/replies.py) so app and web match.
+ */
+const SPOKEN: Record<'hi' | 'en', Record<string, string>> = {
   en: {
-    // spoken replies (keep them to one short sentence)
-    navStarting: 'Starting navigation.',
-    callOpening: 'Opening the call screen.',
-    appOpening: 'Opening {app}.',
-    appTrying: 'Trying to open {app}.',
-    appNotInstalled: '{app} is not installed.',
     unclear: "Sorry, I didn't understand. Could you repeat that?",
-    askDest: 'Where do you want to go?',
-    askWho: 'Whom should I call?',
-    askWhich: 'Which one: {names}?',
-    noAddress: 'The customer address is missing.',
-    noPhone: 'The customer number is missing.',
-    notFound: 'I could not find {name}.',
-    nothingToRepeat: 'There is nothing to repeat.',
-    cancelled: 'Cancelled.',
-    cancelNav: "I can't control Google Maps. Please stop navigation there.",
-    ending: 'Ending drive mode.',
     ack: 'Yes?',
-    gaveUp: 'Okay, try again when you are stopped.',
     micDenied: 'Microphone permission was denied.',
     noMic: 'No microphone was found.',
     noSupport: 'Voice recognition is not available here.',
     network: 'There is a connection problem.',
-    // UI
-    appTitle: 'DriveSafe',
-    tagline: 'Eyes on the road, hands on the handle, everything else by voice.',
-    startDrive: 'Start Drive',
-    endDrive: 'End Drive Mode',
-    tapToTalk: 'Tap to talk',
-    driveOn: 'Drive mode: ON',
-    driveOff: 'Drive mode: OFF',
-    micLabel: 'Microphone',
-    micReady: 'ready',
-    micBlocked: 'blocked',
-    micUnknown: 'not checked yet',
-    headsetLabel: 'Headset',
-    headsetYes: 'headset or Bluetooth mic detected',
-    headsetNo: 'phone microphone',
-    heardLabel: 'I heard',
-    replyLabel: 'I said',
-    handoffTitle: 'Last action',
-    openMaps: 'Open Google Maps',
-    openDialer: 'Open call screen',
-    openApp: 'Open app',
-    openStore: 'Play Store',
-    jobTitle: 'Current job (demo data)',
-    testTitle: 'Test without a microphone',
-    testHint: 'Tap a sample command. It runs through the same parser and executor.',
-    wakeLabel: 'Require the wake phrase "Hey Drive Safe"',
-    engineLabel: 'Speech engine',
-    safetyNote: 'Use only while safely parked, or with a mounted phone. Keep replies short.',
-    stNote: 'Prototype: keep your eyes on the road.',
-    // onboarding
-    obWelcome: 'Welcome to DriveSafe',
-    obLangTitle: 'Choose your language',
-    obPurposeTitle: 'What DriveSafe does',
-    obPurpose:
-      'Say a short command and DriveSafe opens Google Maps, the call screen or your work app. It never places a call by itself. It cannot freeze or control other apps.',
-    obHeadsetTitle: 'Headset (optional)',
-    obHeadset:
-      'A wired or Bluetooth headset microphone works better in traffic. You can connect one now, or skip.',
-    obAppTitle: 'Your main work app',
-    obDone: 'Go to home screen',
-    obNext: 'Next',
-    obBack: 'Back',
-    obSkip: 'Skip',
-    obSoon: 'coming soon',
-    // state labels
-    s_idle: 'Ready',
-    s_activating: 'Starting…',
-    s_listening: 'Listening…',
-    s_processing: 'Understanding…',
-    s_executing: 'Opening…',
-    s_speaking: 'Speaking…',
-    s_error: 'Problem',
-    noticeFallback: 'Switched to the browser speech engine.',
-    notSupportedNote:
-      'Speech recognition is not supported in this browser. Use Chrome, or the sample commands below.',
-    httpsNote: 'The microphone only works on https:// or http://localhost.',
+    serverDown: 'I cannot reach the DriveSafe server.',
+    noticeFallback: 'Switched to the free browser speech engine.',
   },
   hi: {
-    navStarting: 'नेविगेशन शुरू कर रहा हूँ।',
-    callOpening: 'कॉल स्क्रीन खोल रहा हूँ।',
-    appOpening: '{app} खोल रहा हूँ।',
-    appTrying: '{app} खोलने की कोशिश कर रहा हूँ।',
-    appNotInstalled: '{app} इंस्टॉल नहीं है।',
-    unclear: 'माफ़ कीजिए, मैं समझ नहीं पाया। कृपया दोबारा बोलिए।',
-    askDest: 'कहाँ जाना है?',
-    askWho: 'किसे कॉल करूँ?',
-    askWhich: 'कौन सा: {names}?',
-    noAddress: 'ग्राहक का पता उपलब्ध नहीं है।',
-    noPhone: 'ग्राहक का नंबर उपलब्ध नहीं है।',
-    notFound: '{name} नहीं मिला।',
-    nothingToRepeat: 'दोहराने के लिए कुछ नहीं है।',
-    cancelled: 'रद्द कर दिया।',
-    cancelNav: 'मैं गूगल मैप्स को नियंत्रित नहीं कर सकता। कृपया वहीं नेविगेशन रोकिए।',
-    ending: 'ड्राइव मोड बंद कर रहा हूँ।',
+    unclear: 'माफ़ कीजिए, समझ नहीं आया। फिर से बोलिए।',
     ack: 'जी?',
-    gaveUp: 'ठीक है, रुकने पर दोबारा कोशिश कीजिए।',
     micDenied: 'माइक्रोफ़ोन की अनुमति नहीं मिली।',
     noMic: 'माइक्रोफ़ोन नहीं मिला।',
     noSupport: 'यहाँ आवाज़ पहचान उपलब्ध नहीं है।',
     network: 'इंटरनेट की समस्या है।',
-    appTitle: 'ड्राइवसेफ़',
-    tagline: 'नज़र सड़क पर, हाथ हैंडल पर, बाकी सब आवाज़ से।',
-    startDrive: 'ड्राइव शुरू करें',
-    endDrive: 'ड्राइव मोड बंद करें',
-    tapToTalk: 'बोलने के लिए दबाएँ',
-    driveOn: 'ड्राइव मोड: चालू',
-    driveOff: 'ड्राइव मोड: बंद',
-    micLabel: 'माइक्रोफ़ोन',
-    micReady: 'तैयार',
-    micBlocked: 'बंद है',
-    micUnknown: 'अभी जाँचा नहीं',
-    headsetLabel: 'हेडसेट',
-    headsetYes: 'हेडसेट या ब्लूटूथ माइक मिला',
-    headsetNo: 'फ़ोन का माइक्रोफ़ोन',
-    heardLabel: 'मैंने सुना',
-    replyLabel: 'मैंने कहा',
-    handoffTitle: 'पिछला काम',
-    openMaps: 'गूगल मैप्स खोलें',
-    openDialer: 'कॉल स्क्रीन खोलें',
-    openApp: 'ऐप खोलें',
-    openStore: 'प्ले स्टोर',
-    jobTitle: 'मौजूदा ऑर्डर (डेमो डेटा)',
-    testTitle: 'माइक्रोफ़ोन के बिना टेस्ट करें',
-    testHint: 'कोई नमूना कमांड दबाइए। यह उसी पार्सर और एक्ज़ीक्यूटर से चलता है।',
-    wakeLabel: '"हे ड्राइव सेफ़" बोलना ज़रूरी रखें',
-    engineLabel: 'स्पीच इंजन',
-    safetyNote: 'सिर्फ़ सुरक्षित रूप से रुककर, या फ़ोन माउंट करके इस्तेमाल करें।',
-    stNote: 'प्रोटोटाइप: नज़र सड़क पर रखिए।',
-    obWelcome: 'ड्राइवसेफ़ में आपका स्वागत है',
-    obLangTitle: 'अपनी भाषा चुनें',
-    obPurposeTitle: 'ड्राइवसेफ़ क्या करता है',
-    obPurpose:
-      'छोटा सा कमांड बोलिए, ड्राइवसेफ़ गूगल मैप्स, कॉल स्क्रीन या आपका काम वाला ऐप खोल देगा। यह अपने आप कॉल नहीं करता और दूसरे ऐप को बंद या कंट्रोल नहीं कर सकता।',
-    obHeadsetTitle: 'हेडसेट (वैकल्पिक)',
-    obHeadset:
-      'ट्रैफ़िक में तार वाला या ब्लूटूथ हेडसेट माइक बेहतर चलता है। अभी जोड़ सकते हैं या छोड़ सकते हैं।',
-    obAppTitle: 'आपका मुख्य काम वाला ऐप',
-    obDone: 'होम स्क्रीन पर जाएँ',
-    obNext: 'आगे',
-    obBack: 'पीछे',
-    obSkip: 'छोड़ें',
-    obSoon: 'जल्द आ रहा है',
-    s_idle: 'तैयार',
-    s_activating: 'शुरू हो रहा है…',
-    s_listening: 'सुन रहा हूँ…',
-    s_processing: 'समझ रहा हूँ…',
-    s_executing: 'खोल रहा हूँ…',
-    s_speaking: 'बोल रहा हूँ…',
-    s_error: 'समस्या',
-    noticeFallback: 'ब्राउज़र के स्पीच इंजन पर स्विच किया।',
-    notSupportedNote:
-      'इस ब्राउज़र में आवाज़ पहचान उपलब्ध नहीं है। Chrome इस्तेमाल करें या नीचे के नमूना कमांड आज़माएँ।',
-    httpsNote: 'माइक्रोफ़ोन सिर्फ़ https:// या http://localhost पर चलता है।',
+    serverDown: 'ड्राइवसेफ़ सर्वर से जुड़ नहीं पा रहा।',
+    noticeFallback: 'मुफ़्त ब्राउज़र इंजन पर स्विच किया।',
   },
 };
 
-export type MsgKey = string;
-
-/** Marathi/Tamil/Kannada fall back to Hindi strings until translated. */
-export function dictFor(lang: LangCode): Dict {
-  return lang === 'en-IN' ? STRINGS.en : STRINGS.hi;
+export function t(lang: Lang, key: string): string {
+  return SPOKEN[lang === 'en' ? 'en' : 'hi'][key] ?? SPOKEN.en[key] ?? key;
 }
 
-export function t(lang: LangCode, key: MsgKey, vars?: Record<string, string>): string {
-  let s = dictFor(lang)[key] ?? STRINGS.en[key] ?? key;
-  if (vars) for (const [k, v] of Object.entries(vars)) s = s.split(`{${k}}`).join(v);
-  return s;
-}
+/** Screen text (design: Hindi first, English second, same on every screen). */
+export const UI = {
+  youSaid: 'आपने कहा · You said',
+  idle: 'बोलिए… कहाँ जाना है?',
+  off: 'DriveSafe बंद है',
+  offHint: 'Turn on, then speak · Chrome or Edge · no sign-up',
+  listening: 'सुन रहा हूँ · Listening',
+  thinking: 'समझ रहा हूँ · Understanding',
+  speaking: 'बोल रहा हूँ · Speaking',
+  noMicHint: 'No mic? Click a phrase to try it.',
+  trySaying: 'ऐसे बोलें · Try saying',
+  opens: 'Opens',
+  blocked: 'Your browser blocked the new tab. Tap the green button. To open Maps by itself next time: click the blocked pop-up icon in the address bar → Always allow.',
+  micReady: 'Mic ready',
+  micBlocked: 'Mic blocked',
+  micAsk: 'Mic · allow when ON',
+  keyNotSet: 'Sarvam AI: key not set · free voice',
+  keyOn: 'Sarvam AI voice',
+  serverDown: 'Server offline · run docker compose up',
+  https: 'The microphone only works on https:// or http://localhost.',
+  noSpeech: 'This browser cannot recognise speech. Use Chrome or Edge, or click a phrase.',
+};

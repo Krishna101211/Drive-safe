@@ -10,7 +10,7 @@ export type State =
 /** Valid transitions. After a short response we return to listening while drive mode is active. */
 export const ALLOWED: Record<State, State[]> = {
   idle: ['activating'],
-  activating: ['listening', 'error', 'idle'],
+  activating: ['listening', 'speaking', 'error', 'idle'], // speaking: the app asks first ("Where to?")
   listening: ['processing', 'idle', 'error'],
   processing: ['executing', 'speaking', 'listening', 'error', 'idle'],
   executing: ['speaking', 'error', 'idle'],
