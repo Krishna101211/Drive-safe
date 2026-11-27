@@ -22,5 +22,5 @@ export interface SpeechProvider {
   readonly name: string;
   isSupported(): boolean;
   /** Listens for ONE utterance. Must reject with SpeechError('aborted') when the signal fires. */
-  listen(lang: LangCode, signal: AbortSignal): Promise<Heard>;
+  listen(lang: LangCode, signal: AbortSignal, onPartial?: (text: string) => void): Promise<Heard>;
 }

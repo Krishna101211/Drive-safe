@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { matchContacts, normalize, parse, stripWake } from './intentParser';
+import { matchContacts, normalize, parse, parseYesNo, stripWake } from './intentParser';
 import { APPS, demoContacts } from '../data/demo';
 
 const aliases = Object.fromEntries(APPS.map((a) => [a.id, a.aliases]));
@@ -103,5 +103,30 @@ describe('contact matching', () => {
   it('no match', () => {
     expect(matchContacts('zzz', demoContacts)).toEqual([]);
     expect(matchContacts('', demoContacts)).toEqual([]);
+  });
+});
+
+describe('parseYesNo', () => {
+  it.each(['हाँ', 'हां', 'haan', 'yes', 'हाँ चलो', 'ok', 'ठीक है'])('%s -> yes', (t) => expect(parseYesNo(t)).toBe('yes'));
+  it.each(['ना', 'नहीं', 'nahi', 'no', 'नहीं, सही नहीं'])('%s -> no', (t) => expect(parseYesNo(t)).toBe('no'));
+  it('whole words only: "chahiye" is not "ha"', () => expect(parseYesNo('chahiye')).toBeNull());
+  it('unrelated words -> null', () => expect(parseYesNo('शिवाजीनगर')).toBeNull());
+});
+
+describe('message intent', () => {
+  it.each(['send a telegram message', 'टेलीग्राम', 'कस्टमर को मैसेज करो'])('%s', (t) => expect(p(t).type).toBe('message'));
+  it.each([
+    ['कस्टमर को बोलो 5 मिनट में पहुँच रहा हूँ', 'customer', '5 मिनट में पहुँच रहा हूँ'],
+    ['कस्टमर को बोलो 5 मिनट', 'customer', '5 मिनट में पहुँच रहा हूँ।'],
+    ['रमेश को बोलो गेट पर हूँ', 'रमेश', 'मैं गेट पर हूँ।'],
+    ['रमेश को टेलीग्राम पर बताओ कि मैं रास्ते में हूँ', 'रमेश', 'मैं रास्ते में हूँ'],
+    ['customer ko bolo pahunch gaya', 'customer', 'मैं पहुँच गया हूँ।'],
+    ["tell the customer I'm 5 minutes away", 'customer', "I'm 5 minutes away"],
+    ['tell Priya I have arrived', 'priya', "I've arrived."],
+    ['message Ramesh on my way', 'ramesh', "I'm on the way."],
+    ['send a telegram message', null, null],
+    ['कस्टमर को मैसेज करो', 'customer', null],
+  ])('%s -> to %s, text %s', (t, to, text) => {
+    expect(p(t)).toEqual({ type: 'message', to, text });
   });
 });

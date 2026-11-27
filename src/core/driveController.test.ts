@@ -72,14 +72,16 @@ describe('DriveController pipeline', () => {
     const { ctrl, spoken, opened } = setup(['navigate', 'Koregaon Park']);
     await ctrl.start();
     expect(spoken[0]).toBe('Where do you want to go?');
-    expect(opened[0]).toContain('destination=koregaon%20park');
+    expect(opened[0]).toContain('destination=Koregaon%20Park');
   });
 
   it('uncertain or unknown commands are never executed', async () => {
     const { ctrl, spoken, opened } = setup([{ text: 'call the customer', confidence: 0.3 }, 'what is the weather']);
     await ctrl.start();
     expect(opened).toEqual([]);
-    expect(spoken).toEqual(["Sorry, I didn't understand. Could you repeat that?", "Sorry, I didn't understand. Could you repeat that?"]);
+    // second miss in a row: stop asking (design E2, at most 2 tries)
+    expect(spoken).toEqual(["Sorry, I didn't understand. Could you repeat that?", 'Okay, try again when you are stopped.']);
+    expect(ctrl.getSnapshot().miss).toBe(0); // reset by stop()
   });
 
   it('repeat says the last reply again', async () => {
@@ -121,7 +123,7 @@ describe('DriveController pipeline', () => {
   it('Hindi replies', async () => {
     const { ctrl, spoken } = setup(['कस्टमर तक नेविगेट करो'], { lang: 'hi-IN' });
     await ctrl.start();
-    expect(spoken).toEqual(['नेविगेशन शुरू कर रहा हूँ।']);
+    expect(spoken).toEqual(['रास्ता शुरू कर रहा हूँ।']);
   });
 
   it('wake phrase required: ignores chatter, accepts wake + command', async () => {
@@ -194,5 +196,129 @@ describe('DriveController pipeline', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const s = setup([]);
     await expect(s.ctrl.runText('')).resolves.toBeUndefined();
+  });
+});
+
+describe('DriveController: app flow (ask first, confirm with yes/no)', () => {
+  const app = { askFirst: true, confirm: true, city: 'Pune', vehicle: 'bike' as const };
+
+  it('asks "where to?" first, confirms a spoken place, opens Maps only after yes', async () => {
+    const { ctrl, spoken, opened } = setup(['Shivajinagar', 'yes'], app);
+    const cards: (string | undefined)[] = [];
+    ctrl.subscribe(() => cards.push(ctrl.getSnapshot().confirm?.question));
+    await ctrl.start();
+    expect(spoken).toEqual(['Where do you want to go?', 'Go to Shivajinagar? Say yes or no.', 'Starting navigation.']);
+    expect(cards).toContain('Go to Shivajinagar?');
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toContain(encodeURIComponent('Shivajinagar, Pune'));
+    expect(opened[0]).toContain('travelmode=two-wheeler');
+  });
+
+  it('never navigates on "no": asks again', async () => {
+    const { ctrl, spoken, opened } = setup(['Shivajinagar', 'no'], app);
+    await ctrl.start();
+    expect(opened).toEqual([]);
+    expect(spoken.at(-1)).toBe('Where do you want to go?');
+  });
+
+  it('Hindi: "शिवाजीनगर चलें?" then हाँ', async () => {
+    const { ctrl, spoken, opened } = setup(['शिवाजीनगर', 'हाँ'], { ...app, lang: 'hi-IN' });
+    await ctrl.start();
+    expect(spoken).toEqual(['कहाँ जाना है?', 'शिवाजीनगर चलें? हाँ या ना बोलिए।', 'रास्ता शुरू कर रहा हूँ।']);
+    expect(opened).toHaveLength(1);
+  });
+
+  it('a whole command answers "where to?" directly (customer needs no confirmation)', async () => {
+    const { ctrl, spoken, opened } = setup(['call the customer'], app);
+    await ctrl.start();
+    expect(spoken.at(-1)).toBe('Opening the call screen.');
+    expect(opened).toEqual([`tel:${demoJob.customerPhone}`]);
+  });
+
+  it('a named contact is confirmed before the dialer opens', async () => {
+    const { ctrl, spoken, opened } = setup(['call Priya', 'yes'], app);
+    await ctrl.start();
+    expect(spoken).toContain('Call Priya Sharma? Say yes or no.');
+    expect(opened).toEqual(['tel:+919999900003']);
+  });
+
+  it('the हाँ button works like saying yes', async () => {
+    let c!: DriveController;
+    const p = new FakeProvider('fake', ['Shivajinagar'], () => queueMicrotask(() => {
+      if (c.getSnapshot().confirm) c.answer(true);
+      else c.stop();
+    }));
+    const s = setup([], app, [p]);
+    c = s.ctrl;
+    await c.start();
+    expect(s.opened).toHaveLength(1);
+    expect(s.spoken.at(-1)).toBe('Starting navigation.');
+  });
+
+  it('two misses in a row: "Try 1 of 2" then stop asking', async () => {
+    const { ctrl, spoken } = setup(['blah', 'blah blah'], { confirm: true }); // no "where to?" question pending
+    const misses: number[] = [];
+    ctrl.subscribe(() => misses.push(ctrl.getSnapshot().miss));
+    await ctrl.start();
+    expect(misses).toContain(1);
+    expect(misses).toContain(2);
+    expect(spoken.at(-1)).toBe('Okay, try again when you are stopped.');
+  });
+
+  it('Telegram switched off: honest "coming soon", nothing opens', async () => {
+    const { ctrl, spoken, opened } = setup(['send a telegram message'], { ...app, features: { call: true, workApps: true, telegram: false } });
+    await ctrl.start();
+    expect(opened).toEqual([]);
+    expect(spoken.at(-1)).toBe('Telegram messages are coming soon.');
+  });
+
+  it('switched-off features reply honestly', async () => {
+    const { ctrl, spoken, opened } = setup(['call the customer'], { features: { call: false, workApps: false, telegram: false } });
+    await ctrl.start();
+    expect(opened).toEqual([]);
+    expect(spoken).toEqual(['Right now I can only help with directions.']);
+  });
+
+  it('uses the platform maps link (Android navigation intent) and the car route', async () => {
+    const mapsUrl = (q: string, v: string) => `google.navigation:q=${encodeURIComponent(q)}&mode=${v === 'car' ? 'd' : 'l'}`;
+    const { ctrl, opened } = setup(['navigate to the customer'], { ...app, vehicle: 'car', mapsUrl });
+    await ctrl.start();
+    expect(opened[0]).toBe(`google.navigation:q=${encodeURIComponent('Shivajinagar, Pune')}&mode=d`);
+  });
+});
+
+describe('DriveController: Telegram messages (the rider always taps Send)', () => {
+  const app = { askFirst: false, confirm: true, city: 'Pune' };
+
+  it('reads the message back, waits for yes, then opens Telegram with the text typed in', async () => {
+    const { ctrl, spoken, opened } = setup(['कस्टमर को बोलो 5 मिनट', 'हाँ'], { ...app, lang: 'hi-IN' });
+    const cards: (string | undefined)[] = [];
+    ctrl.subscribe(() => cards.push(ctrl.getSnapshot().confirm?.question));
+    await ctrl.start();
+    expect(spoken).toEqual(['Ramesh को भेजूँ: "5 मिनट में पहुँच रहा हूँ।"? हाँ या ना बोलिए।', 'टेलीग्राम खोल रहा हूँ। भेजें दबाइए।']);
+    expect(cards).toContain('Ramesh को भेजूँ?');
+    expect(opened).toEqual([`https://t.me/+919999900000?text=${encodeURIComponent('5 मिनट में पहुँच रहा हूँ।')}`]);
+    expect(ctrl.getSnapshot().handoff?.fallbackUrl).toContain('sms:');
+  });
+
+  it('never opens on "no"', async () => {
+    const { ctrl, spoken, opened } = setup(['tell the customer I am at the gate', 'no'], app);
+    await ctrl.start();
+    expect(opened).toEqual([]);
+    expect(spoken.at(-1)).toBe('Cancelled.');
+  });
+
+  it('asks who and what when they are missing', async () => {
+    const { ctrl, spoken, opened } = setup(['send a telegram message', 'Priya', 'on my way', 'yes'], app);
+    await ctrl.start();
+    expect(spoken.slice(0, 3)).toEqual(['Who should I send it to?', 'What should I write?', `Send to Priya Sharma: "I'm on the way."? Say yes or no.`]);
+    expect(opened[0]).toBe(`https://t.me/+919999900003?text=${encodeURIComponent("I'm on the way.")}`);
+  });
+
+  it('uses the platform link (Android tg://)', async () => {
+    const messageUrl = (ph: string, t: string) => `tg://resolve?phone=${ph.replace(/\D/g, '')}&text=${encodeURIComponent(t)}`;
+    const { ctrl, opened } = setup(['tell the customer I have arrived', 'yes'], { ...app, messageUrl });
+    await ctrl.start();
+    expect(opened[0]).toBe(`tg://resolve?phone=919999900000&text=${encodeURIComponent("I've arrived.")}`);
   });
 });

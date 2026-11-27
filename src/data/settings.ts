@@ -1,4 +1,4 @@
-import type { LangCode } from '../core/types';
+import type { LangCode, Vehicle } from '../core/types';
 
 export type Settings = {
   lang: LangCode;
@@ -7,6 +7,9 @@ export type Settings = {
   wakeRequired: boolean;
   threshold: number;
   useSarvam: boolean;
+  vehicle: Vehicle;
+  /** added to spoken places so Maps finds the right one; '' = not set */
+  city: string;
 };
 
 export const DEFAULTS: Settings = {
@@ -16,6 +19,8 @@ export const DEFAULTS: Settings = {
   wakeRequired: false,
   threshold: 0.6,
   useSarvam: true,
+  vehicle: 'bike',
+  city: '',
 };
 
 const KEY = 'drivesafe.settings.v1';

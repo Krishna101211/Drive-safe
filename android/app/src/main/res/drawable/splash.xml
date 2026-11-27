@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launch screen: ivory background with the mic orb in the middle (replaces Capacitor's default image). -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/ds_ivory" />
+    <item android:drawable="@drawable/ds_icon_foreground" android:width="160dp" android:height="160dp" android:gravity="center" />
+</layer-list>

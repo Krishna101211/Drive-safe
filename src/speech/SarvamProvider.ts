@@ -1,6 +1,7 @@
 import type { Heard, LangCode } from '../core/types';
 import { recordUtterance } from '../audio/recorder';
 import { SpeechError, type SpeechProvider } from './SpeechProvider';
+import { api } from '../config/api';
 
 /**
  * Optional better Hindi / Hinglish engine. The browser never sees the API key:
@@ -21,7 +22,7 @@ export class SarvamProvider implements SpeechProvider {
     form.append('lang', lang);
     let res: Response;
     try {
-      res = await fetch('/api/transcribe', { method: 'POST', body: form, signal });
+      res = await fetch(api('/api/transcribe'), { method: 'POST', body: form, signal });
     } catch {
       if (signal.aborted) throw new SpeechError('aborted');
       throw new SpeechError('provider-failed', 'network');
@@ -34,9 +35,11 @@ export class SarvamProvider implements SpeechProvider {
   }
 }
 
-export async function sarvamAvailable(): Promise<boolean> {
+/** hasServer: false inside the APK when it was built without VITE_API_BASE (no server to ask). */
+export async function sarvamAvailable(hasServer = true): Promise<boolean> {
+  if (!hasServer) return false;
   try {
-    const r = await fetch('/api/health');
+    const r = await fetch(api('/api/health'), { signal: AbortSignal.timeout(5000) });
     if (!r.ok) return false;
     const d = (await r.json()) as { sarvamConfigured?: boolean };
     return d.sarvamConfigured === true;

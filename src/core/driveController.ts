@@ -1,8 +1,8 @@
 import { DriveMachine, type State } from './driveStateMachine';
 import { parse, stripWake } from './intentParser';
-import { resolve, resolvePending, type ExecContext, type Msg, type Pending, type Resolution } from './commandExecutor';
+import { resolve, resolvePending, type ExecContext, type Features, type Msg, type Pending, type Resolution } from './commandExecutor';
 import { t } from './i18n';
-import type { AppConfig, Contact, HandOff, Job, LangCode } from './types';
+import type { AppConfig, ConfirmCard, Contact, HandOff, Job, LangCode, Vehicle } from './types';
 import { SpeechError, type SpeechProvider } from '../speech/SpeechProvider';
 
 export type DriveConfig = {
@@ -13,6 +13,15 @@ export type DriveConfig = {
   workApp: string;
   threshold: number;
   wakeRequired: boolean;
+  /** the app speaks first after Start: "कहाँ जाना है?" */
+  askFirst?: boolean;
+  /** wait for हाँ before spoken places and named contacts */
+  confirm?: boolean;
+  city?: string;
+  vehicle?: Vehicle;
+  mapsUrl?: (place: string, vehicle: Vehicle) => string;
+  features?: Features;
+  messageUrl?: (phone: string, text: string) => string;
 };
 
 export type Deps = {
@@ -34,6 +43,12 @@ export type Snapshot = {
   notice: string;
   providerName: string;
   awake: boolean;
+  /** words recognised so far, while the rider is still speaking (engines that support it) */
+  partial: string;
+  /** the yes/no bottom sheet, while DriveSafe waits for हाँ / ना */
+  confirm: ConfirmCard | null;
+  /** consecutive "didn't understand" replies: 0 = fine, 1 = "Try 1 of 2", 2 = gave up */
+  miss: number;
 };
 
 const WAKE_WINDOW_MS = 8000;
@@ -55,10 +70,14 @@ export class DriveController {
   private pi = 0; // provider index
   private fails = 0;
   private listeners = new Set<() => void>();
+  /** a tap that stands in for speech (yes/no buttons, dock, "try saying" chips) */
+  private injected: string | null = null;
+  /** the last app we handed off to (the hand-off sheet is cleared on the next words, this is not) */
+  private lastHandoff: HandOff | null = null;
   private snap: Snapshot;
 
   constructor(private cfg: () => DriveConfig, private providers: SpeechProvider[], private deps: Deps) {
-    this.snap = { state: 'idle', active: false, heard: '', reply: '', handoff: null, notice: '', providerName: providers[0]?.name ?? 'none', awake: false };
+    this.snap = { state: 'idle', active: false, heard: '', reply: '', handoff: null, notice: '', providerName: providers[0]?.name ?? 'none', awake: false, partial: '', confirm: null, miss: 0 };
     this.machine.subscribe((state) => this.patch({ state }));
   }
 
@@ -85,7 +104,8 @@ export class DriveController {
     this.pending = null;
     this.fails = 0;
     this.pi = 0;
-    this.patch({ active: true, heard: '', reply: '', handoff: null, notice: '', providerName: this.providers[0]?.name ?? 'none' });
+    this.injected = null;
+    this.patch({ active: true, heard: '', reply: '', handoff: null, notice: '', partial: '', confirm: null, miss: 0, providerName: this.providers[0]?.name ?? 'none' });
     this.deps.prime?.();
 
     if (!this.provider() || !this.provider()!.isSupported()) {
@@ -97,6 +117,11 @@ export class DriveController {
       }
       this.pi = i;
     }
+    if (this.cfg().askFirst) {
+      // low-literacy rule: the app speaks first and the rider only answers
+      this.pending = { kind: 'navigate', attempts: 0 };
+      await this.say(id, { key: 'askDest' });
+    }
     await this.loop(id);
   }
 
@@ -107,9 +132,35 @@ export class DriveController {
     this.abort?.abort();
     this.deps.cancelSpeech();
     this.pending = null;
+    this.injected = null;
     this.awakeUntil = 0;
     this.machine.forceIdle();
-    this.patch({ active: false, awake: false });
+    this.patch({ active: false, awake: false, partial: '', confirm: null, miss: 0 });
+  }
+
+  /**
+   * A tap that means the same as speaking (yes/no buttons, dock icons, "try saying" chips).
+   * While drive mode is on it interrupts the current listen and goes through the normal pipeline.
+   */
+  inject(text: string): void {
+    if (!this.active) { void this.runText(text); return; }
+    this.injected = text;
+    this.deps.cancelSpeech();
+    this.abort?.abort();
+  }
+
+  /** Tap on the floating island: start a fresh listen right now (and count as the wake phrase). */
+  listenNow(): void {
+    if (!this.active) return;
+    this.manualWake();
+    this.deps.cancelSpeech();
+    this.abort?.abort();
+  }
+
+  /** The ना / हाँ buttons on the bottom sheet. */
+  answer(yes: boolean): void {
+    const hi = this.cfg().lang !== 'en-IN';
+    this.inject(yes ? (hi ? 'हाँ' : 'yes') : (hi ? 'ना' : 'no'));
   }
 
   /** The manual "Tap to talk" button: acts like saying the wake phrase. */
@@ -141,14 +192,29 @@ export class DriveController {
 
   private async loop(id: number): Promise<void> {
     while (this.alive(id)) {
+      if (this.injected !== null) {
+        // a tap arrived while we were speaking: handle it before listening again
+        const text = this.injected;
+        this.injected = null;
+        await this.handleUtterance(id, text, 1, true);
+        continue;
+      }
       this.machine.to('listening');
       this.abort = new AbortController();
       let heard;
       try {
-        heard = await this.provider()!.listen(this.cfg().lang, this.abort.signal);
+        heard = await this.provider()!.listen(this.cfg().lang, this.abort.signal, (partial) => {
+          if (this.alive(id)) this.patch({ partial });
+        });
         this.fails = 0;
       } catch (e) {
         if (!this.alive(id)) break;
+        if (this.injected !== null) {
+          const text = this.injected;
+          this.injected = null;
+          await this.handleUtterance(id, text, 1, true);
+          continue;
+        }
         if ((await this.onListenError(id, e)) === 'stop') return;
         await this.sleep(300); // avoid a hot loop between restarts
         continue;
@@ -208,12 +274,13 @@ export class DriveController {
       this.patch({ awake: false });
     }
 
-    this.patch({ heard: raw });
+    this.patch({ heard: raw, partial: '', handoff: null });
     this.machine.to('processing');
 
     const ctx = this.ctx();
     const aliases = Object.fromEntries(cfg.apps.map((a) => [a.id, a.aliases]));
     let res: Resolution;
+    const confirming = this.pending?.kind === 'confirm';
 
     if (confidence > 0 && confidence < cfg.threshold) {
       res = { kind: 'say', msg: { key: 'unclear' } }; // never execute an uncertain command
@@ -228,6 +295,17 @@ export class DriveController {
       const intent = parse(text, aliases);
       res = intent.type === 'unknown' ? { kind: 'say', msg: { key: 'unclear' } } : resolve(intent, ctx);
     }
+    // "didn't understand" twice in a row: stop asking (safety rule: at most 2 tries)
+    if (res.kind === 'say' && res.msg.key === 'unclear') {
+      const miss = this.snap.miss + 1;
+      if (miss >= 2) res = { kind: 'say', msg: { key: 'gaveUp' } };
+      this.patch({ miss });
+    } else if (res.kind === 'say' && res.msg.key === 'gaveUp') {
+      this.patch({ miss: 2 });
+    } else {
+      this.patch({ miss: 0 });
+    }
+    if (confirming && res.kind !== 'ask') this.patch({ confirm: null });
     await this.apply(id, res);
   }
 
@@ -235,14 +313,22 @@ export class DriveController {
     if (!this.alive(id) && !this.isTypedRun(id)) return;
     switch (res.kind) {
       case 'say':
-        if (res.msg.key === 'gaveUp') this.pending = null;
+        if (res.msg.key === 'gaveUp') { this.pending = null; this.patch({ confirm: null }); }
         return this.say(id, res.msg);
-      case 'ask':
+      case 'ask': {
         this.pending = res.pending;
+        const lang = this.cfg().lang;
+        const card = res.pending.kind === 'confirm'
+          ? { ...res.pending.card, question: t(lang, { maps: 'qDest', dial: 'qCall', message: 'qMsg' }[res.pending.card.kind], res.msg.vars) }
+          : null;
+        this.patch({ confirm: card });
         return this.say(id, res.msg);
+      }
       case 'handoff':
         this.pending = null;
+        this.patch({ confirm: null });
         this.machine.to('executing');
+        this.lastHandoff = res.handoff;
         this.patch({ handoff: res.handoff });
         if (res.handoff.autoOpen) this.deps.openUrl(res.handoff.url);
         return this.say(id, res.msg);
@@ -251,7 +337,8 @@ export class DriveController {
       case 'cancel': {
         const hadPending = this.pending !== null;
         this.pending = null;
-        return this.say(id, { key: hadPending ? 'cancelled' : this.snap.handoff?.kind === 'maps' ? 'cancelNav' : 'cancelled' });
+        this.patch({ confirm: null });
+        return this.say(id, { key: hadPending ? 'cancelled' : this.lastHandoff?.kind === 'maps' ? 'cancelNav' : 'cancelled' });
       }
       case 'end':
         await this.say(id, { key: 'ending' });
@@ -297,7 +384,10 @@ export class DriveController {
   }
   private ctx(): ExecContext {
     const c = this.cfg();
-    return { lang: c.lang === 'en-IN' ? 'en' : 'hi', job: c.job, contacts: c.contacts, apps: c.apps, workApp: c.workApp, isInstalled: this.deps.isInstalled };
+    return {
+      lang: c.lang === 'en-IN' ? 'en' : 'hi', job: c.job, contacts: c.contacts, apps: c.apps, workApp: c.workApp, isInstalled: this.deps.isInstalled,
+      confirm: c.confirm, city: c.city, vehicle: c.vehicle, mapsUrl: c.mapsUrl, features: c.features, messageUrl: c.messageUrl,
+    };
   }
   private now(): number {
     return (this.deps.now ?? Date.now)();

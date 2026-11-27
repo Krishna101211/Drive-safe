@@ -1,0 +1,8 @@
+{
+  "appId": "in.drivesafe.app",
+  "appName": "DriveSafe",
+  "webDir": "dist",
+  "android": {
+    "backgroundColor": "#FBF7F0"
+  }
+}

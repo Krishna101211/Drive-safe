@@ -25,6 +25,21 @@ function rateLimit(max = 20, windowMs = 60_000) {
   };
 }
 
+/* The Android APK runs its pages from https://localhost, so it is a different origin from this server.
+   Allow only the app's own origins (not every website) to call /api. */
+const APP_ORIGINS = new Set(['https://localhost', 'http://localhost', 'capacitor://localhost']);
+app.use('/api', (req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && APP_ORIGINS.has(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  }
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
+
 // The front end calls this to decide whether to offer the optional Sarvam engine.
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, sarvamConfigured: Boolean(process.env.SARVAM_API_KEY) });
