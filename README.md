@@ -1,72 +1,127 @@
-# DriveSafe - voice-first driving assistant (prototype)
+# DriveSafe: voice-first driving assistant (v1)
 
 > Eyes on the road, hands on the handle, everything else by voice.
 
-Delivery partners, cab drivers and riders in India juggle Google Maps, a work app and the phone dialer while moving.
-DriveSafe lets them say a short command in **Hindi or English** and hands the job to the right app.
+Delivery partners, cab drivers and riders in India juggle Google Maps, a work app and the phone while moving.
+**DriveSafe is voice search for Google Maps, plus calls and Telegram messages (v2).** Tap once and just say what you need in **Hindi, English or Hinglish**
+("मुझे बाइक से हिंजवडी जाना है", "Maps kholo", "paas mein petrol pump dikhao"). An AI model understands the sentence and
+Google Maps opens with the route, turn-by-turn starting at once. If something is missing, DriveSafe asks one short question.
+No typing, no menus. Built for people with low digital literacy.
 
-## Run it (one command)
+## Run it (one command, no keys needed)
 
 ```bash
 docker compose up --build
 ```
 
-Then open **http://localhost:3000** in **Google Chrome** (or Edge). No keys and no `.env` file are needed.
+Open **http://localhost:3000** in **Google Chrome** (or Edge). No `.env` file and no API keys are needed.
+Without keys the app uses the free browser speech engine and shows **"key not set"** for the Sarvam/Groq features.
+
+Two containers start, both created fresh by this project (nothing existing is reused):
+
+| Container | Image | What it does |
+|---|---|---|
+| `drivesafe-app-1` | built from this repo | FastAPI: the API + the website, on port **3000** |
+| `drivesafe-db-1` | `postgres:16-alpine` | Database: daily API budgets, voice cache, anonymous usage counters. **Not exposed** to the host |
+
+Stop: `docker compose down` · Delete the data too: `docker compose down -v`
 
 ## Try the core flow
 
-1. Allow the microphone when asked (it only works on `http://localhost` or `https://`).
-2. Press **Start Drive** and say, for example:
+The website follows the approved design ([design/](design/)): one big mic, **one ON/OFF switch**, your words at the top.
 
-| Say (English) | Say (Hindi) | What happens |
-|---|---|---|
-| "Navigate to the customer" | "कस्टमर तक नेविगेट करो" | Opens Google Maps with the customer address, replies "Starting navigation." |
-| "Call the customer" | "कस्टमर को कॉल करो" | Opens the **dialer** with the number filled in (never calls by itself) |
-| "Open my delivery app" | "मेरा डिलीवरी ऐप खोलो" | Tries to open your chosen work app (Play Store link as fallback) |
-| "Call Ramesh" then "Kumar" | "रमेश को कॉल करो" | Asks which Ramesh, then opens the dialer |
-| "Repeat" / "Cancel" / "End drive mode" | "फिर से बोलो" / "रद्द करो" / "ड्राइव मोड बंद करो" | Control commands |
+1. Flip the switch **ON**. DriveSafe asks **"बताइए, क्या करना है?"** and keeps listening until you switch it OFF.
+2. Say what you need in Hindi, Hinglish or **pure English**: DriveSafe answers in the language you spoke. A spoken
+   place, call or message shows a **yes/no card**. Say or tap **हाँ** and it goes ahead: Maps opens; on the Android app
+   the call is placed and the SMS is sent (a website can't place calls, so there the dialer / Telegram opens filled in).
 
-No microphone, or not using Chrome? Use the **"Test without a microphone"** buttons on the home screen. They run through the same parser and executor.
+| Rider says | DriveSafe does |
+|---|---|
+| "मुझे बाइक से शिवाजीनगर जाना है" / "Take me to Shivajinagar" | Card "शिवाजीनगर चलें?" → हाँ → Google Maps, two-wheeler, turn-by-turn |
+| "customer ke paas le chalo" / "pickup pe le chalo" / "ghar chalo" | Known places: straight to Maps (no card) |
+| "कस्टमर को कॉल करो" / "Call the customer" / "रमेश को फोन लगाओ" | "Ramesh को कॉल करूँ?" (or "कौन से: Kumar और Patil?") → हाँ (voice or tap) → **Android app calls**; website opens the dialer |
+| "customer ko bolo 5 minute mein aa raha hoon" | "Ramesh को भेजूँ: “…”?" → हाँ → **Android app sends it as SMS**; website opens Telegram with it typed |
+| "Maps kholo" · "पास में पेट्रोल पंप" · "Phoenix Mall kahan hai?" · "aage traffic kaisa hai?" · "Hinjewadi kitna door hai?" | Opens Maps / nearby search / the place / traffic / distance and time |
+| "maps kholo aur Hinjewadi ka rasta dikhao" · "pehle Baner phir Hinjewadi" | Several instructions → one route, with stops |
+| "nahi, Wakad chalo" · "फिर से बोलो" · "रद्द करो" | Change the place · repeat · cancel |
 
-Optional wake phrase: turn on "Require the wake phrase" and say **"Hey Drive Safe ..."**, or use the **Tap to talk** button.
+No microphone? Click a floating phrase (or "Try saying" chip): the same backend runs, switch OFF.
+If the browser blocks the new tab after a spoken "हाँ", the green card shows **Open Google Maps**. Tap it, or allow
+pop-ups for the site once, and Maps then opens by itself every time.
 
 ## How it works
 
-`microphone -> VAD -> speech-to-text -> intent parser -> validation -> executor -> text-to-speech -> back to listening`
-
-State machine: `idle -> activating -> listening -> processing -> executing -> speaking -> listening` (+ `error`).
+```
+ mic ─► voice activity detection (silence is never uploaded)
+      ─► speech-to-text:  Sarvam saaras:v4 ─► Groq Whisper ─► free browser engine
+      ─► understanding:   instant controls (stop/cancel/repeat) by rules ─► Groq AI model (openai/gpt-oss-20b)
+                          ─► free rules if the model is unavailable or unsure
+      ─► decision:        act if the request is complete, otherwise ask ONE question for the missing part
+      ─► action:          Google Maps route / open / nearby search (URL on web, intent on Android). No Maps key needed
+      ─► reply:           Sarvam bulbul:v4-flash voice (cached) ─► device voice
+```
 
 | Folder | Role |
 |---|---|
-| `src/core` | state machine, intent parser, command executor, drive controller, Hindi/English strings |
-| `src/speech` | replaceable speech providers: browser engine (default), Sarvam AI (optional) |
-| `src/audio` | noise-adaptive voice activity detection, recorder, WAV encoder |
-| `src/platform` | the only file that touches the OS (swapped for the Android build) |
-| `src/ui` | onboarding and home screen (large touch targets, accessible, Hindi/English) |
-| `server` | Express: serves the app and an optional `/api/transcribe` proxy |
+| `backend/app/nlu` | Groq AI model that understands requests + free backup rules (Hindi, English, Hinglish) |
+| `backend/app/dialog` | The conversation: understand, ask only what is missing, act; short replies in 3 languages |
+| `backend/app/services` | Sarvam + Groq clients, daily budgets, voice cache, database |
+| `backend/app/api.py` | HTTP API. Interactive docs: **http://localhost:3000/api/docs** |
+| `src/` | Website (approved design): voice stage, orb, switch, yes/no card, hand-off; microphone + speech engines |
+| `design/` | The approved design: rules, tokens, app + website screens |
+| `docs/ANDROID_DEVELOPER_GUIDE.md` | How the Android app uses the same backend |
 
-## Optional: Sarvam AI speech engine
+### Careful with free tiers
+
+Every external call is checked against a **daily budget** (stored in the database, reset at midnight IST). When a budget
+is used up, the app moves to the next engine and finally to the free on-device engines. It never breaks.
+
+| Protection | Effect |
+|---|---|
+| Voice activity detection on the device | Silence and noise blips (< 0.3 s) are never uploaded |
+| Session ends after Maps opens / 2 silent listens | No endless listening in the background |
+| Too-short clips rejected by the server | Before any paid call |
+| Silence from Sarvam is not re-sent to Groq | No double charge for nothing |
+| Spoken replies cached in Postgres | Each sentence is paid for **once**, then free forever |
+| AI model answers cached | The same sentence never costs twice; stop/cancel/repeat never call it |
+| Daily caps (`LIMIT_*` in `.env`) | Sarvam 150 calls + 3,000 chars/day, Groq 1,500 speech + 800 model calls/day by default |
+| Per-visitor rate limit | A public link cannot drain the credits |
+| "Free mode" switch in the app | Browser speech + device voice only: zero API calls |
+
+Today's usage: `GET /api/v1/stats`.
+
+## Optional: use the real voice engines
 
 ```bash
-cp .env.example .env     # then put your key in .env
+cp .env.example .env        # put SARVAM_API_KEY and/or GROQ_API_KEY in .env
 docker compose up --build
 ```
-Get a key at https://dashboard.sarvam.ai. Without a key the app shows "key not set" for this one feature and uses the browser engine.
+
+- Sarvam AI (Indian-language speech + voice): https://dashboard.sarvam.ai (₹100 free credit)
+- Groq (backup speech-to-text + LLM, free tier): https://console.groq.com/keys
+
+## Develop without Docker
+
+```bash
+# backend (Python 3.12)
+cd backend && python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+.venv/bin/uvicorn app.main:app --reload --port 8000     # uses SQLite when DATABASE_URL is not set
+.venv/bin/python -m pytest                              # 132 tests, never call Sarvam/Groq
+
+# website (second terminal)
+npm install && npm run dev        # http://localhost:5173 (API calls are proxied to :8000)
+npm test && npm run typecheck     # 33 tests
+```
 
 ## Safety and honesty
 
-- Calls are never placed silently: the dialer opens and the rider taps.
-- DriveSafe does **not** freeze, kill or control other apps, and cannot stop Google Maps navigation.
-- Uncertain commands are never executed: "Sorry, I didn't understand. Could you repeat that?"
-- Replies are one short sentence; clarification is limited to two tries.
-- Listening works only while the app is open (no background listening in this prototype).
-- Web build cannot check whether a work app is installed; the Android build can.
+- DriveSafe never calls or sends a message without the rider's हाँ, and never claims to control other apps.
+- Uncertain speech is never acted on: "Sorry, I didn't understand. Could you repeat that?"
+- One short reply at a time; a question only when something is missing; two misunderstandings end the session.
+- Keys live only on the server. No rider audio or transcripts are stored; only anonymous counters.
+- Listening works only while the app is open (no background listening in v1).
 
-## Develop
+## Built during the hackathon (27–30 Nov 2026)
 
-```bash
-npm install
-npm run dev        # http://localhost:5173 (run `npm start` in a second terminal for the API)
-npm test           # unit + DOM tests
-npm run typecheck
-```
+FastAPI backend (AI understanding of Hindi/English/Hinglish, dynamic conversation engine, Sarvam + Groq integration with budgets and caches,
+PostgreSQL), the web client and its voice pipeline, Docker setup, the website built to the approved design, and 165 automated tests. Built with Wispr Flow.

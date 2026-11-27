@@ -17,7 +17,10 @@ update this file in the same pull request, and refresh the images in [`app/`](ap
 4. **The app speaks first and the rider just answers.** There are no command words to learn and no typing anywhere in the flow.
 5. **Show what we heard.** The rider's words appear live at the top as they speak ("आपने कहा · You said").
 6. **Never act without a हाँ.** Navigation to a spoken place, calls and messages always wait for a yes. Saved places and "customer" may skip the question.
-7. **The rider makes the final tap.** DriveSafe opens the dialer or Telegram with everything filled in. It never presses Call or Send itself.
+7. **One हाँ is enough, and nothing happens without it.** *(Changed 27 Nov by team decision.)* After the rider says or taps
+   हाँ on the yes/no card, the **Android app places the call itself** (ACTION_CALL) and **sends the message as SMS
+   itself**. Telegram opens with the message typed as the alternative. The **website** can't place calls (no browser
+   can), so there the dialer / Telegram opens filled in and the rider taps.
 8. **Honest about limits.** DriveSafe opens other apps; it never claims to control, freeze or close them.
 9. **Same design on app and website.** The website has the same switch, orb, transcript, yes/no card, hand-off and error states, because the app calls the same backend.
 
@@ -60,6 +63,8 @@ Rules:
 
 Rules:
 - Hindi comes first, English second in a smaller, lighter line: `सुन रहा हूँ · Listening`.
+- **Spoken replies follow the rider's language:** ask in English, hear English; ask in Hindi or Hinglish, hear Hindi.
+  The हिन्दी | English switch sets the default and the screen labels.
 - Never smaller than **14px** on a phone screen.
 - Never use Yatra One for Hindi text or for long paragraphs.
 
@@ -114,7 +119,7 @@ Rules:
 | **First-time setup (O2)** | Voice-led chat. Order: language (tap) → mic permission → bike or car (voice) → city (voice) → "stay on top" permission → "सब तैयार!". Skip on every screen. |
 | **Home** | Top bar (logo + Bluetooth chip) → transcript → orb → switch → hint → dock. |
 | **Command** | Speak → words appear → yes/no sheet → हाँ → green hand-off → the target app opens with the island on top. |
-| **Calls and messages** | Dialer or Telegram opens filled in; the island says "Tap the green button" / "Tap Send". |
+| **Calls and messages** | Yes/no card first ("Ramesh को कॉल करूँ?"). On हाँ the app calls / sends the SMS; the island says "कॉल लग रहा है · Calling" / "मैसेज जा रहा है · Sending SMS". Website: dialer / Telegram opens filled in. |
 | **Website** | Opens on the "Just say it." voice stage with phrases floating round the orb. Same switch, same states. The top bar always shows mic status, **"Sarvam AI: key not set"** when the key is missing, and हिन्दी \| English. |
 
 ## 7. Words (voice and on screen)
