@@ -1,0 +1,7 @@
+# Pinned versions (tested 27 Nov 2026). Runtime only; tests use requirements-dev.txt.
+fastapi==0.165.0
+uvicorn==0.54.0
+httpx==0.29.0
+python-multipart==0.0.34
+sqlalchemy==2.1.9
+psycopg[binary]==3.3.9

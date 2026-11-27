@@ -1,4 +1,4 @@
-import type { Heard, LangCode } from '../core/types';
+import type { Heard, Lang } from '../core/types';
 
 export type SpeechErrorCode =
   | 'no-speech' // nothing heard: just listen again
@@ -7,7 +7,7 @@ export type SpeechErrorCode =
   | 'audio-capture' // no microphone
   | 'unsupported' // browser has no recogniser
   | 'network' // recogniser could not reach its server
-  | 'provider-failed' // optional provider (Sarvam) failed: fall back to the next provider
+  | 'provider-failed' // cloud engine failed / key not set / budget used: fall back to the next provider
   | 'unknown';
 
 export class SpeechError extends Error {
@@ -22,5 +22,6 @@ export interface SpeechProvider {
   readonly name: string;
   isSupported(): boolean;
   /** Listens for ONE utterance. Must reject with SpeechError('aborted') when the signal fires. */
-  listen(lang: LangCode, signal: AbortSignal, onPartial?: (text: string) => void): Promise<Heard>;
+  /** onPartial: live words while the rider is still speaking (for the transcript at the top). */
+  listen(lang: Lang, signal: AbortSignal, onPartial?: (words: string) => void): Promise<Heard>;
 }

@@ -16,6 +16,7 @@ import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
+import android.telephony.SmsManager;
 
 import androidx.activity.result.ActivityResult;
 import androidx.core.content.ContextCompat;
@@ -39,12 +40,17 @@ import java.util.Map;
  * DriveSafe's own Android plugin. Error messages passed to reject() are the same codes the web code
  * uses (no-speech, aborted, not-allowed, audio-capture, unsupported, network, unknown).
  *
- * Safety: this plugin only OPENS other apps (ACTION_VIEW / ACTION_DIAL style links). It never places
- * a call, never sends a message and never controls another app.
+ * Safety (design rule 7, team decision 27 Nov): a call is placed / an SMS is sent only for an action the
+ * backend marked auto: true, which it does only after the rider said or tapped हाँ. It never controls other apps.
  */
 @CapacitorPlugin(
     name = "DriveSafeNative",
-    permissions = { @Permission(alias = "microphone", strings = { Manifest.permission.RECORD_AUDIO }) }
+    permissions = {
+        @Permission(alias = "microphone", strings = { Manifest.permission.RECORD_AUDIO }),
+        // asked the first time the rider confirms a call / an SMS with हाँ (guide 4.6)
+        @Permission(alias = "phone", strings = { Manifest.permission.CALL_PHONE }),
+        @Permission(alias = "sms", strings = { Manifest.permission.SEND_SMS })
+    }
 )
 public class DriveSafeNativePlugin extends Plugin {
 
@@ -270,6 +276,84 @@ public class DriveSafeNativePlugin extends Plugin {
             return false;
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    /**
+     * Carries out the backend's action (docs/ANDROID_DEVELOPER_GUIDE.md 4.3 and 4.6).
+     * - directions / search / maps: ACTION_VIEW android_uri in Google Maps, web_url in the browser if Maps is missing
+     * - call: auto == true (the server only sets it after the rider's हाँ) -> ACTION_CALL, else / no permission -> dialer
+     * - message: auto + channel "sms" -> SmsManager sends it, else / no permission -> composer or Telegram link
+     * Resolves { result: opened | called | dialer | sent | composer | failed }.
+     */
+    @PluginMethod
+    public void act(PluginCall call) {
+        String type = call.getString("type", "");
+        boolean auto = Boolean.TRUE.equals(call.getBoolean("auto", false));
+        if ("call".equals(type) && auto && getPermissionState("phone") != PermissionState.GRANTED) {
+            requestPermissionForAlias("phone", call, "actAfterPermission");
+            return;
+        }
+        if ("message".equals(type) && auto && "sms".equals(call.getString("channel", ""))
+                && getPermissionState("sms") != PermissionState.GRANTED) {
+            requestPermissionForAlias("sms", call, "actAfterPermission");
+            return;
+        }
+        doAct(call);
+    }
+
+    @PermissionCallback
+    private void actAfterPermission(PluginCall call) {
+        doAct(call); // refused -> doAct falls back to the dialer / composer (the rider taps)
+    }
+
+    private void doAct(PluginCall call) {
+        String type = call.getString("type", "");
+        String uri = call.getString("android_uri", "");
+        String web = call.getString("web_url", "");
+        boolean auto = Boolean.TRUE.equals(call.getBoolean("auto", false));
+        Context ctx = getContext();
+        String result;
+        try {
+            if ("call".equals(type)) {
+                boolean canCall = auto && getPermissionState("phone") == PermissionState.GRANTED;
+                Intent i = new Intent(canCall ? Intent.ACTION_CALL : Intent.ACTION_DIAL, Uri.parse(uri));
+                ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                result = canCall ? "called" : "dialer";
+            } else if ("message".equals(type)) {
+                String phone = call.getString("phone", "");
+                String message = call.getString("message", "");
+                boolean canSend = auto && "sms".equals(call.getString("channel", ""))
+                    && getPermissionState("sms") == PermissionState.GRANTED && phone != null && !phone.isEmpty();
+                if (canSend) {
+                    SmsManager sms = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                        ? ctx.getSystemService(SmsManager.class) : SmsManager.getDefault();
+                    ArrayList<String> parts = sms.divideMessage(message); // long Hindi text -> several parts
+                    sms.sendMultipartTextMessage(phone, null, parts, null, null);
+                    result = "sent";
+                } else {
+                    result = openView(uri) ? "composer" : (openView(call.getString("fallback_url", "")) ? "composer" : "failed");
+                }
+            } else {
+                result = openMaps(uri, web) ? "opened" : "failed";
+            }
+        } catch (Exception e) {
+            result = "failed";
+        }
+        JSObject r = new JSObject();
+        r.put("result", result);
+        call.resolve(r);
+    }
+
+    /** Google Maps first (turn-by-turn starts at once); the browser when Maps is not installed. */
+    private boolean openMaps(String uri, String web) {
+        Context ctx = getContext();
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(uri)).setPackage("com.google.android.apps.maps");
+            ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return true;
+        } catch (ActivityNotFoundException e) {
+            return openView(web.isEmpty() ? uri : web);
         }
     }
 

@@ -1,34 +1,25 @@
 import { DriveMachine, type State } from './driveStateMachine';
-import { parse, stripWake } from './intentParser';
-import { resolve, resolvePending, type ExecContext, type Features, type Msg, type Pending, type Resolution } from './commandExecutor';
 import { t } from './i18n';
-import type { AppConfig, ConfirmCard, Contact, HandOff, Job, LangCode, Vehicle } from './types';
+import type { Action, Lang, Profile, TurnContext, TurnRequest, TurnResponse, Ui } from './types';
+import { isYesNo, stripWake } from './wake';
 import { SpeechError, type SpeechProvider } from '../speech/SpeechProvider';
 
 export type DriveConfig = {
-  lang: LangCode;
-  job: Job;
-  contacts: Contact[];
-  apps: AppConfig[];
-  workApp: string;
+  lang: Lang;
+  profile: Profile;
   threshold: number;
   wakeRequired: boolean;
-  /** the app speaks first after Start: "कहाँ जाना है?" */
-  askFirst?: boolean;
-  /** wait for हाँ before spoken places and named contacts */
-  confirm?: boolean;
-  city?: string;
-  vehicle?: Vehicle;
-  mapsUrl?: (place: string, vehicle: Vehicle) => string;
-  features?: Features;
-  messageUrl?: (phone: string, text: string) => string;
 };
 
 export type Deps = {
-  speak: (text: string, lang: LangCode) => Promise<void>;
+  /** The backend "brain": POST /api/v1/turn. Decides the reply, the action and what the screen shows. */
+  brain: (req: TurnRequest) => Promise<TurnResponse>;
+  speak: (text: string, lang: Lang) => Promise<void>;
   cancelSpeech: () => void;
-  openUrl: (url: string) => void;
-  isInstalled: (a: AppConfig) => boolean | 'unknown';
+  /** Opens an app link (Maps, tel:, t.me) in a new tab; returns false if the browser blocked it. */
+  openUrl: (url: string) => boolean | void;
+  /** Android app: gets the whole action (android_uri, auto call / SMS). When set, it is used instead of openUrl. */
+  openAction?: (action: Action) => boolean | void;
   prime?: () => void;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
@@ -36,48 +27,60 @@ export type Deps = {
 
 export type Snapshot = {
   state: State;
+  /** the ON/OFF switch */
   active: boolean;
+  /** final words of the last sentence */
   heard: string;
+  /** live words while the rider is still speaking */
+  partial: string;
   reply: string;
-  handoff: HandOff | null;
+  action: Action | null;
+  /** what the screen shows (from the server): confirm card, hand-off, try saying... */
+  ui: Ui | null;
+  /** the browser blocked the new tab: show the "Open Maps" button */
+  blocked: boolean;
   notice: string;
   providerName: string;
+  /** which engine heard the last sentence: sarvam | groq | browser */
+  engineUsed: string;
+  understoodBy: string;
   awake: boolean;
-  /** words recognised so far, while the rider is still speaking (engines that support it) */
-  partial: string;
-  /** the yes/no bottom sheet, while DriveSafe waits for हाँ / ना */
-  confirm: ConfirmCard | null;
-  /** consecutive "didn't understand" replies: 0 = fine, 1 = "Try 1 of 2", 2 = gave up */
-  miss: number;
 };
 
 const WAKE_WINDOW_MS = 8000;
+
+/** reply_lang from the server (en-IN / hi-IN) -> the voice to use. */
+function voiceLang(replyLang: string | undefined, fallback: Lang): Lang {
+  if (!replyLang) return fallback;
+  if (replyLang.startsWith('en')) return 'en';
+  return fallback === 'en' ? 'hi' : fallback;
+}
 const MAX_FAILS = 4;
 
 /**
- * Orchestrates the whole pipeline:
- * microphone -> VAD (inside the provider) -> speech-to-text -> intent -> validation -> execution -> TTS.
- * Framework-agnostic: React just subscribes to snapshots.
+ * Drive mode manager (design: one ON/OFF switch).
+ * ON: "बताइए, क्या करना है?" -> listens -> server understands -> yes/no card -> हाँ -> app opens -> keeps listening.
+ * OFF: stops listening and speaking and releases the microphone.
+ * A tap (हाँ/ना, a chip, a dock icon) joins the same conversation. Framework-agnostic: React subscribes to snapshots.
  */
 export class DriveController {
   private machine = new DriveMachine();
   private active = false;
   private runId = 0;
   private abort: AbortController | null = null;
-  private pending: Pending | null = null;
-  private lastReply = '';
+  private context: TurnContext | null = null;
+  private busy: Promise<void> | null = null;
   private awakeUntil = 0;
-  private pi = 0; // provider index
+  private pi = 0;
   private fails = 0;
   private listeners = new Set<() => void>();
-  /** a tap that stands in for speech (yes/no buttons, dock, "try saying" chips) */
-  private injected: string | null = null;
-  /** the last app we handed off to (the hand-off sheet is cleared on the next words, this is not) */
-  private lastHandoff: HandOff | null = null;
   private snap: Snapshot;
 
   constructor(private cfg: () => DriveConfig, private providers: SpeechProvider[], private deps: Deps) {
-    this.snap = { state: 'idle', active: false, heard: '', reply: '', handoff: null, notice: '', providerName: providers[0]?.name ?? 'none', awake: false, partial: '', confirm: null, miss: 0 };
+    this.snap = {
+      state: 'idle', active: false, heard: '', partial: '', reply: '', action: null, ui: null, blocked: false, notice: '',
+      providerName: providers[0]?.name ?? 'none', engineUsed: '', understoodBy: '', awake: false,
+    };
     this.machine.subscribe((state) => this.patch({ state }));
   }
 
@@ -95,72 +98,40 @@ export class DriveController {
     this.patch({ providerName: p[0]?.name ?? 'none' });
   }
 
+  /** Switch ON: DriveSafe asks first, then keeps listening until switched OFF. */
   async start(): Promise<void> {
     if (this.active) return;
     this.machine.forceIdle();
     this.machine.to('activating');
     this.active = true;
     const id = ++this.runId;
-    this.pending = null;
+    this.context = null;
     this.fails = 0;
     this.pi = 0;
-    this.injected = null;
-    this.patch({ active: true, heard: '', reply: '', handoff: null, notice: '', partial: '', confirm: null, miss: 0, providerName: this.providers[0]?.name ?? 'none' });
+    this.patch({ active: true, heard: '', partial: '', reply: '', action: null, ui: null, blocked: false, notice: '',
+      understoodBy: '', providerName: this.providers[0]?.name ?? 'none' });
     this.deps.prime?.();
 
-    if (!this.provider() || !this.provider()!.isSupported()) {
-      // maybe a later provider works
+    if (!this.provider()?.isSupported()) {
       const i = this.providers.findIndex((p) => p.isSupported());
-      if (i === -1) {
-        await this.fail(id, 'noSupport');
-        return;
-      }
+      if (i === -1) return this.fail(id, 'noSupport');
       this.pi = i;
+      this.patch({ providerName: this.providers[i].name });
     }
-    if (this.cfg().askFirst) {
-      // low-literacy rule: the app speaks first and the rider only answers
-      this.pending = { kind: 'navigate', attempts: 0 };
-      await this.say(id, { key: 'askDest' });
-    }
-    await this.loop(id);
+    await this.ask(id, { event: 'start' });
+    if (this.alive(id)) await this.loop(id);
   }
 
-  /** End Drive Mode: stops listening, stops speaking, releases the microphone, returns to idle. */
+  /** Switch OFF: stops listening and speaking, releases the microphone, forgets the conversation. */
   stop(): void {
     this.active = false;
     this.runId++;
     this.abort?.abort();
     this.deps.cancelSpeech();
-    this.pending = null;
-    this.injected = null;
+    this.context = null;
     this.awakeUntil = 0;
     this.machine.forceIdle();
-    this.patch({ active: false, awake: false, partial: '', confirm: null, miss: 0 });
-  }
-
-  /**
-   * A tap that means the same as speaking (yes/no buttons, dock icons, "try saying" chips).
-   * While drive mode is on it interrupts the current listen and goes through the normal pipeline.
-   */
-  inject(text: string): void {
-    if (!this.active) { void this.runText(text); return; }
-    this.injected = text;
-    this.deps.cancelSpeech();
-    this.abort?.abort();
-  }
-
-  /** Tap on the floating island: start a fresh listen right now (and count as the wake phrase). */
-  listenNow(): void {
-    if (!this.active) return;
-    this.manualWake();
-    this.deps.cancelSpeech();
-    this.abort?.abort();
-  }
-
-  /** The ना / हाँ buttons on the bottom sheet. */
-  answer(yes: boolean): void {
-    const hi = this.cfg().lang !== 'en-IN';
-    this.inject(yes ? (hi ? 'हाँ' : 'yes') : (hi ? 'ना' : 'no'));
+    this.patch({ active: false, awake: false, partial: '' });
   }
 
   /** The manual "Tap to talk" button: acts like saying the wake phrase. */
@@ -170,16 +141,34 @@ export class DriveController {
   }
 
   /**
-   * Runs a typed/sample command through exactly the same pipeline ("test without a microphone").
-   * Ignored while drive mode is listening, so the microphone loop and a sample never overlap.
+   * A tap on हाँ / ना, a "Try saying" chip or a dock icon. While ON it joins the live conversation (the current
+   * listen is paused and resumes afterwards). While OFF it works as "test without a microphone".
    */
+  async answer(text: string): Promise<void> {
+    if (!this.active) return this.runText(text);
+    const id = this.runId;
+    const job = (async () => {
+      this.abort?.abort();
+      this.showHeard(text);
+      await this.handleUtterance(id, text, 1, true);
+    })();
+    this.busy = job;
+    try {
+      await job;
+    } finally {
+      if (this.busy === job) this.busy = null;
+    }
+  }
+
+  /** Typed/tapped text with the switch OFF. The conversation is kept between taps (a place, then "हाँ"). */
   async runText(text: string): Promise<void> {
-    if (this.active) return;
+    if (this.active) return this.answer(text);
     const id = ++this.runId;
     this.machine.forceIdle();
     this.machine.to('activating');
     this.machine.to('listening');
-    this.patch({ heard: '', handoff: null, notice: '' });
+    this.patch({ partial: '', notice: '' });
+    this.showHeard(text);
     await this.handleUtterance(id, text, 1, true);
     if (this.runId === id) this.machine.forceIdle();
   }
@@ -192,50 +181,40 @@ export class DriveController {
 
   private async loop(id: number): Promise<void> {
     while (this.alive(id)) {
-      if (this.injected !== null) {
-        // a tap arrived while we were speaking: handle it before listening again
-        const text = this.injected;
-        this.injected = null;
-        await this.handleUtterance(id, text, 1, true);
+      if (this.busy) {
+        await this.busy; // a tap is being handled
         continue;
       }
       this.machine.to('listening');
       this.abort = new AbortController();
       let heard;
       try {
-        heard = await this.provider()!.listen(this.cfg().lang, this.abort.signal, (partial) => {
-          if (this.alive(id)) this.patch({ partial });
-        });
+        heard = await this.provider()!.listen(this.cfg().lang, this.abort.signal, (words) => this.patch({ partial: words }));
         this.fails = 0;
       } catch (e) {
         if (!this.alive(id)) break;
-        if (this.injected !== null) {
-          const text = this.injected;
-          this.injected = null;
-          await this.handleUtterance(id, text, 1, true);
-          continue;
+        if (this.busy) continue; // the tap interrupted listening on purpose
+        if (e instanceof SpeechError && (e.code === 'no-speech' || e.code === 'aborted')) {
+          this.patch({ partial: '' });
+          continue; // silence costs nothing: keep listening while ON
         }
         if ((await this.onListenError(id, e)) === 'stop') return;
-        await this.sleep(300); // avoid a hot loop between restarts
+        await this.sleep(300);
         continue;
       }
       if (!this.alive(id)) break;
-      await this.handleUtterance(id, heard.text, heard.confidence, false);
+      this.patch({ engineUsed: heard.provider ?? 'browser', partial: '' });
+      await this.handleUtterance(id, heard.text, heard.confidence, false, heard.language ?? null);
     }
-    if (this.runId === id) {
-      this.active = false;
-      this.machine.forceIdle();
-      this.patch({ active: false, awake: false });
-    }
+    if (this.runId === id) this.endSession();
   }
 
   private async onListenError(id: number, e: unknown): Promise<'retry' | 'stop'> {
     const code = e instanceof SpeechError ? e.code : 'unknown';
-    if (code === 'no-speech' || code === 'aborted') return 'retry';
     if (code === 'not-allowed') { await this.fail(id, 'micDenied'); return 'stop'; }
     if (code === 'audio-capture') { await this.fail(id, 'noMic'); return 'stop'; }
     if (code === 'unsupported' || code === 'provider-failed' || code === 'network') {
-      // try the next provider (e.g. Sarvam -> browser engine) before giving up
+      // cloud engine unavailable (key not set / budget used / offline): use the next one, e.g. the free browser engine
       for (let i = this.pi + 1; i < this.providers.length; i++) {
         if (this.providers[i].isSupported()) {
           this.pi = i;
@@ -250,23 +229,24 @@ export class DriveController {
     return 'retry';
   }
 
-  /* ---------- one utterance ---------- */
+  /* ---------- one sentence ---------- */
 
-  private async handleUtterance(id: number, raw: string, confidence: number, typed: boolean): Promise<void> {
+  private async handleUtterance(id: number, raw: string, confidence: number, typed: boolean,
+    spokenLang: 'en' | 'hi' | null = null): Promise<void> {
     const cfg = this.cfg();
     let text = raw;
 
     if (cfg.wakeRequired && !typed) {
       const w = stripWake(raw);
       const awake = this.now() < this.awakeUntil;
-      if (!w.woke && !awake) return; // background chatter: ignore, keep listening
+      if (!w.woke && !awake) return; // background chatter: ignored on the device, never sent anywhere
       if (w.woke) {
         text = w.rest;
         if (!text) {
           this.awakeUntil = this.now() + WAKE_WINDOW_MS;
           this.patch({ awake: true });
           this.machine.to('processing');
-          await this.say(id, { key: 'ack' });
+          await this.say(id, t(cfg.lang, 'ack'));
           return;
         }
       }
@@ -274,86 +254,42 @@ export class DriveController {
       this.patch({ awake: false });
     }
 
-    this.patch({ heard: raw, partial: '', handoff: null });
+    this.showHeard(raw);
     this.machine.to('processing');
-
-    const ctx = this.ctx();
-    const aliases = Object.fromEntries(cfg.apps.map((a) => [a.id, a.aliases]));
-    let res: Resolution;
-    const confirming = this.pending?.kind === 'confirm';
-
     if (confidence > 0 && confidence < cfg.threshold) {
-      res = { kind: 'say', msg: { key: 'unclear' } }; // never execute an uncertain command
-    } else if (this.pending) {
-      const global = parse(text, aliases);
-      if (global.type === 'cancel' || global.type === 'end' || global.type === 'repeat') {
-        res = resolve(global, ctx);
-      } else {
-        res = resolvePending(this.pending, text, ctx);
-      }
-    } else {
-      const intent = parse(text, aliases);
-      res = intent.type === 'unknown' ? { kind: 'say', msg: { key: 'unclear' } } : resolve(intent, ctx);
+      await this.say(id, t(cfg.lang, 'unclear')); // never act on an uncertain transcript (and no server call)
+      return;
     }
-    // "didn't understand" twice in a row: stop asking (safety rule: at most 2 tries)
-    if (res.kind === 'say' && res.msg.key === 'unclear') {
-      const miss = this.snap.miss + 1;
-      if (miss >= 2) res = { kind: 'say', msg: { key: 'gaveUp' } };
-      this.patch({ miss });
-    } else if (res.kind === 'say' && res.msg.key === 'gaveUp') {
-      this.patch({ miss: 2 });
-    } else {
-      this.patch({ miss: 0 });
-    }
-    if (confirming && res.kind !== 'ask') this.patch({ confirm: null });
-    await this.apply(id, res);
+    await this.ask(id, { text, spoken_lang: spokenLang });
   }
 
-  private async apply(id: number, res: Resolution): Promise<void> {
-    if (!this.alive(id) && !this.isTypedRun(id)) return;
-    switch (res.kind) {
-      case 'say':
-        if (res.msg.key === 'gaveUp') { this.pending = null; this.patch({ confirm: null }); }
-        return this.say(id, res.msg);
-      case 'ask': {
-        this.pending = res.pending;
-        const lang = this.cfg().lang;
-        const card = res.pending.kind === 'confirm'
-          ? { ...res.pending.card, question: t(lang, { maps: 'qDest', dial: 'qCall', message: 'qMsg' }[res.pending.card.kind], res.msg.vars) }
-          : null;
-        this.patch({ confirm: card });
-        return this.say(id, res.msg);
-      }
-      case 'handoff':
-        this.pending = null;
-        this.patch({ confirm: null });
-        this.machine.to('executing');
-        this.lastHandoff = res.handoff;
-        this.patch({ handoff: res.handoff });
-        if (res.handoff.autoOpen) this.deps.openUrl(res.handoff.url);
-        return this.say(id, res.msg);
-      case 'repeat':
-        return this.say(id, this.lastReply ? { key: '__raw', vars: { text: this.lastReply } } : { key: 'nothingToRepeat' }, true);
-      case 'cancel': {
-        const hadPending = this.pending !== null;
-        this.pending = null;
-        this.patch({ confirm: null });
-        return this.say(id, { key: hadPending ? 'cancelled' : this.lastHandoff?.kind === 'maps' ? 'cancelNav' : 'cancelled' });
-      }
-      case 'end':
-        await this.say(id, { key: 'ending' });
-        if (this.runId === id) this.stop();
-        return;
+  /** Sends one turn to the backend brain and carries out the answer. */
+  private async ask(id: number, part: Pick<TurnRequest, 'event' | 'text' | 'spoken_lang'>): Promise<void> {
+    const cfg = this.cfg();
+    let res: TurnResponse;
+    try {
+      res = await this.deps.brain({ ...part, lang: cfg.lang, context: this.context, profile: cfg.profile });
+    } catch {
+      await this.fail(id, 'serverDown');
+      return;
     }
+    if (!this.alive(id) && !this.isTypedRun(id)) return;
+    // "end" = this request is finished. The switch stays ON and DriveSafe keeps listening for the next one.
+    this.context = res.session === 'end' ? null : res.context;
+    this.patch({ understoodBy: res.understood_by, ui: res.ui ?? null, action: res.action ?? this.snap.action, blocked: false });
+    if (res.action) {
+      this.machine.to('executing');
+      const opened = (this.deps.openAction ? this.deps.openAction(res.action) : this.deps.openUrl(res.action.web_url)) !== false;
+      if (!opened) this.patch({ blocked: true }); // keep listening; the hand-off card shows "Open Maps"
+    }
+    // the reply comes in the language the rider spoke (English question -> English answer and English voice)
+    await this.say(id, res.reply, voiceLang(res.reply_lang, cfg.lang));
   }
 
   /* ---------- speaking ---------- */
 
-  private async say(id: number, msg: Msg, isRepeat = false): Promise<void> {
+  private async say(id: number, text: string, lang: Lang = this.cfg().lang): Promise<void> {
     if (!this.alive(id) && !this.isTypedRun(id)) return;
-    const lang = this.cfg().lang;
-    const text = msg.key === '__raw' ? msg.vars!.text : t(lang, msg.key, msg.vars);
-    if (!isRepeat) this.lastReply = text;
     this.patch({ reply: text });
     this.machine.to('speaking');
     await this.deps.speak(text, lang);
@@ -362,32 +298,34 @@ export class DriveController {
   private async fail(id: number, key: string): Promise<void> {
     if (this.runId !== id) return;
     this.machine.to('error');
-    const lang = this.cfg().lang;
-    const text = t(lang, key);
+    const text = t(this.cfg().lang, key);
     this.patch({ reply: text, notice: text });
     this.machine.to('speaking');
-    await this.deps.speak(text, lang);
-    if (this.runId === id) {
-      this.active = false;
-      this.machine.forceIdle();
-      this.patch({ active: false });
-    }
+    await this.deps.speak(text, this.cfg().lang);
+    if (this.runId === id) this.endSession();
+  }
+
+  private endSession(): void {
+    this.active = false;
+    this.abort?.abort();
+    this.context = null;
+    this.machine.forceIdle();
+    this.patch({ active: false, awake: false, partial: '' });
   }
 
   /* ---------- helpers ---------- */
+
+  /** A bare "हाँ"/"ना" answering a card keeps the request ("Take me to Shivajinagar") as the transcript. */
+  private showHeard(text: string): void {
+    if (this.context?.pending?.ask === 'confirm' && isYesNo(text)) this.patch({ partial: '' });
+    else this.patch({ heard: text, partial: '' });
+  }
 
   private isTypedRun(id: number): boolean {
     return !this.active && this.runId === id && this.machine.state !== 'idle';
   }
   private provider(): SpeechProvider | undefined {
     return this.providers[this.pi];
-  }
-  private ctx(): ExecContext {
-    const c = this.cfg();
-    return {
-      lang: c.lang === 'en-IN' ? 'en' : 'hi', job: c.job, contacts: c.contacts, apps: c.apps, workApp: c.workApp, isInstalled: this.deps.isInstalled,
-      confirm: c.confirm, city: c.city, vehicle: c.vehicle, mapsUrl: c.mapsUrl, features: c.features, messageUrl: c.messageUrl,
-    };
   }
   private now(): number {
     return (this.deps.now ?? Date.now)();

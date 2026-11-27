@@ -53,6 +53,10 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- the floating island over other apps ("display over other apps", granted by the rider in Settings) -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- after the rider says हाँ to "call Ramesh?" / "send this?" (guide 4.6); asked the first time they are needed -->
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
 
     <!-- Android 11+: say which other apps / services DriveSafe may look for. Nothing else is visible to it. -->
     <queries>
@@ -76,7 +80,15 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
         </intent>
-        <!-- work apps the rider can open by voice (src/data/demo.ts) -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="geo" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SENDTO" />
+            <data android:scheme="sms" />
+        </intent>
+        <!-- apps the rider can open by voice -->
         <package android:name="com.google.android.apps.maps" />
         <package android:name="in.swiggy.android" />
         <package android:name="com.application.zomato" />

@@ -28,7 +28,8 @@ export async function recordUtterance(signal: AbortSignal): Promise<Blob> {
 
   const source = ctx.createMediaStreamSource(stream);
   const node = ctx.createScriptProcessor(4096, 1, 1); // deprecated but universal; AudioWorklet is a later upgrade
-  const vad = new EnergyVad({ sampleRate: ctx.sampleRate });
+  // 300 ms of speech before we count it, 8 s max: noise blips and long chatter are never uploaded (saves API calls)
+  const vad = new EnergyVad({ sampleRate: ctx.sampleRate, minSpeechMs: 300, maxSpeechMs: 8000 });
   const chunks: Float32Array[] = [];
 
   return new Promise<Blob>((resolve, reject) => {

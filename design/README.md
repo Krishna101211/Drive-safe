@@ -49,4 +49,4 @@ The approved design for the DriveSafe **Android app** and **website**, chosen st
 | Setup | Voice-led chat |
 | Website | "Just say it." voice stage, same switch and states as the app |
 
-These images are design references. The React code in `src/ui/` has not been updated to this design yet.
+The website (`src/ui/`, 27 Nov) follows this design. The backend sends the screen data (`ui` in every `/api/v1/turn` response: card, hand-off, status, try-saying) so the Android app shows exactly the same thing. Hinglish is understood under both हिन्दी and English.

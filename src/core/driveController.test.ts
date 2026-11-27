@@ -1,324 +1,196 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DriveController, type DriveConfig, type Deps } from './driveController';
 import { SpeechError, type SpeechProvider } from '../speech/SpeechProvider';
-import type { Heard } from './types';
-import { APPS, demoContacts, demoJob } from '../data/demo';
+import type { Heard, TurnRequest, TurnResponse, Ui } from './types';
 
 /** A scripted fake recogniser: each listen() returns the next item, or throws if it is an Error. */
 class FakeProvider implements SpeechProvider {
-  constructor(public name: string, private script: (string | Heard | SpeechError)[], private onEmpty: () => void = () => undefined, private supported = true) {}
+  constructor(public name: string, private script: (string | Heard | SpeechError)[], private onEmpty: () => void = () => undefined,
+    private supported = true, private partials: string[] = []) {}
   isSupported() { return this.supported; }
-  async listen(_l: string, signal: AbortSignal): Promise<Heard> {
+  async listen(_l: string, signal: AbortSignal, onPartial?: (w: string) => void): Promise<Heard> {
     const next = this.script.shift();
     if (next === undefined) {
       this.onEmpty();
       return new Promise((_, rej) => signal.addEventListener('abort', () => rej(new SpeechError('aborted'))));
     }
     if (next instanceof SpeechError) throw next;
-    return typeof next === 'string' ? { text: next, confidence: 0.9 } : next;
+    this.partials.forEach((p) => onPartial?.(p));
+    return typeof next === 'string' ? { text: next, confidence: 0.9, provider: 'sarvam' } : next;
   }
 }
 
-function setup(script: (string | Heard | SpeechError)[], over: Partial<DriveConfig> = {}, providers?: SpeechProvider[]) {
-  const spoken: string[] = [];
-  const opened: string[] = [];
-  let ctrl!: DriveController;
-  const cfg: DriveConfig = { lang: 'en-IN', job: demoJob, contacts: demoContacts, apps: APPS, workApp: 'swiggy', threshold: 0.6, wakeRequired: false, ...over };
-  const deps: Deps = {
-    speak: async (t) => { spoken.push(t); },
-    cancelSpeech: () => undefined,
-    openUrl: (u) => { opened.push(u); },
-    isInstalled: () => 'unknown',
-    sleep: async () => undefined,
+const ROUTE = { type: 'directions' as const, label: 'Shivajinagar', web_url: 'https://www.google.com/maps/dir/?api=1&destination=Shivajinagar', android_uri: 'google.navigation:q=Shivajinagar&mode=l' };
+const ui = (screen: Ui['screen'], extra: Partial<Ui> = {}): Ui =>
+  ({ screen, highlight: null, status: 's', card: null, handoff: null, try_saying: [], tries: null, ...extra });
+
+/** A stand-in for the backend: start -> question; a place -> yes/no card; "हाँ" on a card -> route; else unclear. */
+function fakeBrain(calls: TurnRequest[]) {
+  return async (req: TurnRequest): Promise<TurnResponse> => {
+    calls.push(req);
+    const base = { intent: { intent: 'x' }, reply_lang: 'hi-IN', action: null, expect: null, understood_by: 'llm' as const };
+    const ctx = (ask: 'request' | 'confirm' | null) => ({ pending: ask ? { ask } : null, last_reply: 'r', misses: 0 });
+    if (req.event === 'start') return { ...base, reply: 'बताइए, क्या करना है?', context: ctx('request'), session: 'continue', expect: 'request', ui: ui('listening') };
+    const text = (req.text ?? '').toLowerCase();
+    if (req.context?.pending?.ask === 'confirm' && text === 'हाँ')
+      return { ...base, reply: 'शिवाजीनगर का रास्ता शुरू कर रहा हूँ।', action: ROUTE, context: ctx(null), session: 'end', ui: ui('handoff') };
+    if (text.includes('shivajinagar'))
+      return { ...base, reply: 'Shivajinagar चलें?', context: ctx('confirm'), session: 'continue', expect: 'confirm', ui: ui('confirm', { highlight: 'Shivajinagar' }) };
+    if (text.includes('cancel')) return { ...base, reply: 'ठीक है, रद्द कर दिया।', context: ctx(null), session: 'end', ui: ui('listening') };
+    return { ...base, reply: 'समझ नहीं आया', context: ctx('request'), session: 'continue', understood_by: 'none', expect: 'request', ui: ui('unclear') };
   };
-  const prov = providers ?? [new FakeProvider('fake', script, () => queueMicrotask(() => ctrl.stop()))];
-  ctrl = new DriveController(() => cfg, prov, deps);
-  return { ctrl, spoken, opened, cfg };
 }
 
-describe('DriveController pipeline', () => {
-  it('navigate to customer opens Maps and confirms', async () => {
-    const { ctrl, spoken, opened } = setup(['navigate to the customer']);
+function setup(script: (string | Heard | SpeechError)[], over: Partial<DriveConfig> = {}, opts: {
+  providers?: SpeechProvider[]; brain?: Deps['brain']; newTab?: boolean; partials?: string[];
+} = {}) {
+  const spoken: string[] = [];
+  const opened: string[] = [];
+  const calls: TurnRequest[] = [];
+  let ctrl!: DriveController;
+  const cfg: DriveConfig = { lang: 'hi', threshold: 0.5, wakeRequired: false, profile: { city: 'Pune', vehicle: 'bike', home: null, places: [] }, ...over };
+  const deps: Deps = {
+    brain: opts.brain ?? fakeBrain(calls),
+    speak: async (t) => { spoken.push(t); },
+    cancelSpeech: () => undefined,
+    openUrl: (u) => { if (opts.newTab !== false) opened.push(u); return opts.newTab !== false; },
+    sleep: async () => undefined,
+  };
+  const prov = opts.providers ?? [new FakeProvider('fake', script, () => queueMicrotask(() => ctrl.stop()), true, opts.partials)];
+  ctrl = new DriveController(() => cfg, prov, deps);
+  return { ctrl, spoken, opened, calls };
+}
+
+describe('DriveController: switch ON, talk, keep listening', () => {
+  it('asks first, shows the card, opens Maps on हाँ, and KEEPS listening while ON', async () => {
+    const { ctrl, spoken, opened, calls } = setup(['Shivajinagar chalo', 'हाँ', 'cancel']);
     await ctrl.start();
-    expect(spoken).toEqual(['Starting navigation.']);
-    expect(opened[0]).toContain('google.com/maps/dir');
-    expect(opened[0]).toContain(encodeURIComponent('Shivajinagar, Pune'));
-    expect(ctrl.getSnapshot().state).toBe('idle');
+    expect(spoken).toEqual(['बताइए, क्या करना है?', 'Shivajinagar चलें?', 'शिवाजीनगर का रास्ता शुरू कर रहा हूँ।', 'ठीक है, रद्द कर दिया।']);
+    expect(opened).toEqual([ROUTE.web_url]);
+    expect(calls.map((c) => c.event ?? c.text)).toEqual(['start', 'Shivajinagar chalo', 'हाँ', 'cancel']); // still listening after Maps
+    expect(calls[2].context?.pending?.ask).toBe('confirm'); // conversation memory travels with the request
+    expect(calls[3].context).toBeNull(); // a finished request starts fresh
   });
 
-  it('call the customer only opens the dialer (tel:)', async () => {
-    const { ctrl, spoken, opened } = setup(['call the customer']);
-    await ctrl.start();
-    expect(opened).toEqual([`tel:${demoJob.customerPhone}`]);
-    expect(spoken).toEqual(['Opening the call screen.']);
+  it('the screen gets the server ui (card, highlight) and live words', async () => {
+    const seen: string[] = [];
+    const s = setup(['Shivajinagar chalo'], {}, { partials: ['Shiva', 'Shivajinagar'] });
+    s.ctrl.subscribe(() => { const p = s.ctrl.getSnapshot().partial; if (p && seen.at(-1) !== p) seen.push(p); });
+    await s.ctrl.start();
+    expect(seen).toEqual(['Shiva', 'Shivajinagar']);
+    expect(s.ctrl.getSnapshot().ui?.screen).toBe('confirm');
+    expect(s.ctrl.getSnapshot().ui?.highlight).toBe('Shivajinagar');
   });
 
-  it('ambiguous contact asks which one, then dials the right one', async () => {
-    const { ctrl, spoken, opened } = setup(['call Ramesh', 'Kumar']);
-    await ctrl.start();
-    expect(spoken[0]).toBe('Which one: Kumar or Patil?');
-    expect(opened).toEqual(['tel:+919999900001']);
-    expect(spoken[1]).toBe('Opening the call screen.');
+  it('a tap on हाँ joins the live conversation', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    const s = setup(['Shivajinagar chalo'], {}, { providers: [new FakeProvider('fake', ['Shivajinagar chalo'], () => { void held; })] });
+    const run = s.ctrl.start();
+    await vi.waitFor(() => expect(s.ctrl.getSnapshot().ui?.screen).toBe('confirm'));
+    await s.ctrl.answer('हाँ'); // the button
+    expect(s.opened).toEqual([ROUTE.web_url]);
+    expect(s.ctrl.getSnapshot().active).toBe(true);
+    s.ctrl.stop();
+    release();
+    await run;
   });
 
-  it('gives up after two failed clarifications', async () => {
-    const { ctrl, spoken, opened } = setup(['call Ramesh', 'umm', 'hmm']);
-    await ctrl.start();
-    expect(opened).toEqual([]);
-    expect(spoken.at(-1)).toBe('Okay, try again when you are stopped.');
+  it('browser blocks the new tab: stays ON and shows the Open Maps button (no page change)', async () => {
+    const s = setup(['Shivajinagar chalo', 'हाँ'], {}, { newTab: false });
+    await s.ctrl.start();
+    expect(s.opened).toEqual([]);
+    expect(s.ctrl.getSnapshot().blocked).toBe(true);
+    expect(s.ctrl.getSnapshot().action?.web_url).toBe(ROUTE.web_url);
   });
 
-  it('missing destination asks a short question then navigates', async () => {
-    const { ctrl, spoken, opened } = setup(['navigate', 'Koregaon Park']);
-    await ctrl.start();
-    expect(spoken[0]).toBe('Where do you want to go?');
-    expect(opened[0]).toContain('destination=Koregaon%20Park');
+  it('silence keeps listening (costs nothing) until switched OFF', async () => {
+    const s = setup([new SpeechError('no-speech'), new SpeechError('no-speech'), new SpeechError('no-speech'), 'Shivajinagar']);
+    await s.ctrl.start();
+    expect(s.calls.map((c) => c.event ?? c.text)).toEqual(['start', 'Shivajinagar']);
   });
 
-  it('uncertain or unknown commands are never executed', async () => {
-    const { ctrl, spoken, opened } = setup([{ text: 'call the customer', confidence: 0.3 }, 'what is the weather']);
+  it('uncertain transcripts are never sent to the brain', async () => {
+    const { ctrl, spoken, calls } = setup([{ text: 'Shivajinagar', confidence: 0.2 }]);
     await ctrl.start();
-    expect(opened).toEqual([]);
-    // second miss in a row: stop asking (design E2, at most 2 tries)
-    expect(spoken).toEqual(["Sorry, I didn't understand. Could you repeat that?", 'Okay, try again when you are stopped.']);
-    expect(ctrl.getSnapshot().miss).toBe(0); // reset by stop()
+    expect(calls).toHaveLength(1);
+    expect(spoken[1]).toBe('माफ़ कीजिए, समझ नहीं आया। फिर से बोलिए।');
   });
 
-  it('repeat says the last reply again', async () => {
-    const { ctrl, spoken } = setup(['navigate to the customer', 'repeat']);
+  it('wake phrase required: chatter is ignored on the device', async () => {
+    const { ctrl, calls } = setup(['random chatter', 'hey drive safe shivajinagar chalo'], { wakeRequired: true });
     await ctrl.start();
-    expect(spoken).toEqual(['Starting navigation.', 'Starting navigation.']);
+    expect(calls.map((c) => c.event ?? c.text)).toEqual(['start', 'shivajinagar chalo']);
   });
 
-  it('cancel after navigation is honest about not controlling Maps', async () => {
-    const { ctrl, spoken } = setup(['navigate to the customer', 'cancel navigation']);
+  it('server down: says so and switches OFF', async () => {
+    const { ctrl, spoken } = setup(['x'], {}, { brain: async () => { throw new Error('offline'); } });
     await ctrl.start();
-    expect(spoken[1]).toBe("I can't control Google Maps. Please stop navigation there.");
-  });
-
-  it('end drive mode speaks, stops, and returns to idle', async () => {
-    const { ctrl, spoken } = setup(['end drive mode', 'call the customer']);
-    await ctrl.start();
-    expect(spoken).toEqual(['Ending drive mode.']); // second command never runs
+    expect(spoken).toEqual(['ड्राइवसेफ़ सर्वर से जुड़ नहीं पा रहा।']);
     expect(ctrl.getSnapshot().active).toBe(false);
-    expect(ctrl.getSnapshot().state).toBe('idle');
   });
 
-  it('open my delivery app uses the preferred app and a Play Store fallback', async () => {
-    const { ctrl, spoken, opened } = setup(['open my delivery app']);
-    await ctrl.start();
-    expect(opened[0]).toContain('package=in.swiggy.android');
-    expect(spoken[0]).toBe('Trying to open Swiggy.'); // web build cannot verify installation
-  });
-
-  it('reports a missing app honestly and does not auto-open', async () => {
-    const { ctrl, spoken, opened } = setup(['open zomato']);
-    (ctrl as any).deps.isInstalled = () => false;
-    await ctrl.start();
-    expect(opened).toEqual([]);
-    expect(spoken[0]).toBe('Zomato is not installed.');
-    expect(ctrl.getSnapshot().handoff?.kind).toBe('store');
-  });
-
-  it('Hindi replies', async () => {
-    const { ctrl, spoken } = setup(['कस्टमर तक नेविगेट करो'], { lang: 'hi-IN' });
-    await ctrl.start();
-    expect(spoken).toEqual(['रास्ता शुरू कर रहा हूँ।']);
-  });
-
-  it('wake phrase required: ignores chatter, accepts wake + command', async () => {
-    const { ctrl, spoken, opened } = setup(['call the customer', 'hey drive safe navigate to the customer'], { wakeRequired: true });
-    await ctrl.start();
-    expect(opened).toHaveLength(1);
-    expect(opened[0]).toContain('maps');
-    expect(spoken).toEqual(['Starting navigation.']);
-  });
-
-  it('wake phrase alone says "Yes?" then accepts the next command', async () => {
-    const { ctrl, spoken, opened } = setup(['hey drive safe', 'call the customer'], { wakeRequired: true });
-    await ctrl.start();
-    expect(spoken).toEqual(['Yes?', 'Opening the call screen.']);
-    expect(opened).toEqual([`tel:${demoJob.customerPhone}`]);
-  });
-
-  it('mic permission denied: speaks the error and ends in idle', async () => {
+  it('mic permission denied: speaks the error and switches OFF', async () => {
     const { ctrl, spoken } = setup([new SpeechError('not-allowed')]);
     await ctrl.start();
-    expect(spoken).toEqual(['Microphone permission was denied.']);
-    expect(ctrl.getSnapshot().state).toBe('idle');
+    expect(spoken.at(-1)).toBe('माइक्रोफ़ोन की अनुमति नहीं मिली।');
     expect(ctrl.getSnapshot().active).toBe(false);
   });
 
-  it('no-speech errors just restart listening', async () => {
-    const { ctrl, spoken } = setup([new SpeechError('no-speech'), new SpeechError('no-speech'), 'call the customer']);
-    await ctrl.start();
-    expect(spoken).toEqual(['Opening the call screen.']);
-  });
-
-  it('falls back to the next provider when the first one fails', async () => {
+  it('cloud engine unavailable (key not set / budget): falls back to the free engine', async () => {
     let c!: DriveController;
-    const p1 = new FakeProvider('Sarvam', [new SpeechError('provider-failed', '501')]);
-    const p2 = new FakeProvider('Browser', ['call the customer'], () => queueMicrotask(() => c.stop()));
-    const s = setup([], {}, [p1, p2]);
+    const cloud = new FakeProvider('Sarvam / Groq', [new SpeechError('provider-failed', '503')]);
+    const free = new FakeProvider('Browser (free)', [{ text: 'Shivajinagar', confidence: 0.9, provider: 'browser' }], () => queueMicrotask(() => c.stop()));
+    const s = setup([], {}, { providers: [cloud, free] });
     c = s.ctrl;
     await c.start();
-    expect(s.spoken).toEqual(['Opening the call screen.']);
-    expect(c.getSnapshot().providerName).toBe('Browser');
-    expect(c.getSnapshot().notice).toContain('browser speech engine');
+    expect(s.calls.map((x) => x.text ?? x.event)).toEqual(['start', 'Shivajinagar']);
+    expect(c.getSnapshot().providerName).toBe('Browser (free)');
   });
 
-  it('no supported provider: explains and ends', async () => {
-    const s = setup([], {}, [new FakeProvider('x', [], () => undefined, false)]);
+  it('no supported engine: explains and ends without calling the server', async () => {
+    const s = setup([], {}, { providers: [new FakeProvider('x', [], () => undefined, false)] });
     await s.ctrl.start();
-    expect(s.spoken).toEqual(['Voice recognition is not available here.']);
-    expect(s.ctrl.getSnapshot().state).toBe('idle');
+    expect(s.spoken).toEqual(['यहाँ आवाज़ पहचान उपलब्ध नहीं है।']);
+    expect(s.calls).toHaveLength(0);
   });
 
-  it('stop() during listening releases everything', async () => {
+  it('switch OFF during listening releases everything', async () => {
     const s = setup([]);
     const run = s.ctrl.start();
-    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
     s.ctrl.stop();
     await run;
     expect(s.ctrl.getSnapshot().state).toBe('idle');
     expect(s.ctrl.getSnapshot().active).toBe(false);
   });
 
-  it('runText works without a microphone and ends idle', async () => {
-    const s = setup([]);
-    await s.ctrl.runText('call the customer');
-    expect(s.opened).toEqual([`tel:${demoJob.customerPhone}`]);
-    expect(s.spoken).toEqual(['Opening the call screen.']);
-    expect(s.ctrl.getSnapshot().state).toBe('idle');
-  });
-
-  it('never throws on an invalid transition', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const s = setup([]);
-    await expect(s.ctrl.runText('')).resolves.toBeUndefined();
-  });
-});
-
-describe('DriveController: app flow (ask first, confirm with yes/no)', () => {
-  const app = { askFirst: true, confirm: true, city: 'Pune', vehicle: 'bike' as const };
-
-  it('asks "where to?" first, confirms a spoken place, opens Maps only after yes', async () => {
-    const { ctrl, spoken, opened } = setup(['Shivajinagar', 'yes'], app);
-    const cards: (string | undefined)[] = [];
-    ctrl.subscribe(() => cards.push(ctrl.getSnapshot().confirm?.question));
-    await ctrl.start();
-    expect(spoken).toEqual(['Where do you want to go?', 'Go to Shivajinagar? Say yes or no.', 'Starting navigation.']);
-    expect(cards).toContain('Go to Shivajinagar?');
-    expect(opened).toHaveLength(1);
-    expect(opened[0]).toContain(encodeURIComponent('Shivajinagar, Pune'));
-    expect(opened[0]).toContain('travelmode=two-wheeler');
-  });
-
-  it('never navigates on "no": asks again', async () => {
-    const { ctrl, spoken, opened } = setup(['Shivajinagar', 'no'], app);
-    await ctrl.start();
-    expect(opened).toEqual([]);
-    expect(spoken.at(-1)).toBe('Where do you want to go?');
-  });
-
-  it('Hindi: "शिवाजीनगर चलें?" then हाँ', async () => {
-    const { ctrl, spoken, opened } = setup(['शिवाजीनगर', 'हाँ'], { ...app, lang: 'hi-IN' });
-    await ctrl.start();
-    expect(spoken).toEqual(['कहाँ जाना है?', 'शिवाजीनगर चलें? हाँ या ना बोलिए।', 'रास्ता शुरू कर रहा हूँ।']);
-    expect(opened).toHaveLength(1);
-  });
-
-  it('a whole command answers "where to?" directly (customer needs no confirmation)', async () => {
-    const { ctrl, spoken, opened } = setup(['call the customer'], app);
-    await ctrl.start();
-    expect(spoken.at(-1)).toBe('Opening the call screen.');
-    expect(opened).toEqual([`tel:${demoJob.customerPhone}`]);
-  });
-
-  it('a named contact is confirmed before the dialer opens', async () => {
-    const { ctrl, spoken, opened } = setup(['call Priya', 'yes'], app);
-    await ctrl.start();
-    expect(spoken).toContain('Call Priya Sharma? Say yes or no.');
-    expect(opened).toEqual(['tel:+919999900003']);
-  });
-
-  it('the हाँ button works like saying yes', async () => {
+  it('the language the engine heard goes to the server; an English reply uses the English voice', async () => {
+    const voices: string[] = [];
+    const calls: TurnRequest[] = [];
     let c!: DriveController;
-    const p = new FakeProvider('fake', ['Shivajinagar'], () => queueMicrotask(() => {
-      if (c.getSnapshot().confirm) c.answer(true);
-      else c.stop();
-    }));
-    const s = setup([], app, [p]);
-    c = s.ctrl;
+    const prov = new FakeProvider('fake', [{ text: 'Take me to Shivajinagar', confidence: 0.9, provider: 'sarvam', language: 'en' }],
+      () => queueMicrotask(() => c.stop()));
+    c = new DriveController(() => ({ lang: 'hi', threshold: 0.5, wakeRequired: false, profile: { city: 'Pune', vehicle: 'bike', home: null, places: [] } }),
+      [prov], {
+        brain: async (req) => {
+          calls.push(req);
+          const english = req.spoken_lang === 'en';
+          return { intent: { intent: 'x' }, reply: english ? 'Go to Shivajinagar?' : 'बताइए, क्या करना है?', reply_lang: english ? 'en-IN' : 'hi-IN',
+            action: null, context: { pending: null, last_reply: null, misses: 0 }, session: 'continue', expect: null, understood_by: 'llm', ui: ui('listening') };
+        },
+        speak: async (_t, l) => { voices.push(l); }, cancelSpeech: () => undefined, openUrl: () => true, sleep: async () => undefined,
+      });
     await c.start();
-    expect(s.opened).toHaveLength(1);
-    expect(s.spoken.at(-1)).toBe('Starting navigation.');
+    expect(calls[1].spoken_lang).toBe('en');
+    expect(voices).toEqual(['hi', 'en']); // Hindi greeting, English answer to an English question
   });
 
-  it('two misses in a row: "Try 1 of 2" then stop asking', async () => {
-    const { ctrl, spoken } = setup(['blah', 'blah blah'], { confirm: true }); // no "where to?" question pending
-    const misses: number[] = [];
-    ctrl.subscribe(() => misses.push(ctrl.getSnapshot().miss));
-    await ctrl.start();
-    expect(misses).toContain(1);
-    expect(misses).toContain(2);
-    expect(spoken.at(-1)).toBe('Okay, try again when you are stopped.');
-  });
-
-  it('Telegram switched off: honest "coming soon", nothing opens', async () => {
-    const { ctrl, spoken, opened } = setup(['send a telegram message'], { ...app, features: { call: true, workApps: true, telegram: false } });
-    await ctrl.start();
-    expect(opened).toEqual([]);
-    expect(spoken.at(-1)).toBe('Telegram messages are coming soon.');
-  });
-
-  it('switched-off features reply honestly', async () => {
-    const { ctrl, spoken, opened } = setup(['call the customer'], { features: { call: false, workApps: false, telegram: false } });
-    await ctrl.start();
-    expect(opened).toEqual([]);
-    expect(spoken).toEqual(['Right now I can only help with directions.']);
-  });
-
-  it('uses the platform maps link (Android navigation intent) and the car route', async () => {
-    const mapsUrl = (q: string, v: string) => `google.navigation:q=${encodeURIComponent(q)}&mode=${v === 'car' ? 'd' : 'l'}`;
-    const { ctrl, opened } = setup(['navigate to the customer'], { ...app, vehicle: 'car', mapsUrl });
-    await ctrl.start();
-    expect(opened[0]).toBe(`google.navigation:q=${encodeURIComponent('Shivajinagar, Pune')}&mode=d`);
-  });
-});
-
-describe('DriveController: Telegram messages (the rider always taps Send)', () => {
-  const app = { askFirst: false, confirm: true, city: 'Pune' };
-
-  it('reads the message back, waits for yes, then opens Telegram with the text typed in', async () => {
-    const { ctrl, spoken, opened } = setup(['कस्टमर को बोलो 5 मिनट', 'हाँ'], { ...app, lang: 'hi-IN' });
-    const cards: (string | undefined)[] = [];
-    ctrl.subscribe(() => cards.push(ctrl.getSnapshot().confirm?.question));
-    await ctrl.start();
-    expect(spoken).toEqual(['Ramesh को भेजूँ: "5 मिनट में पहुँच रहा हूँ।"? हाँ या ना बोलिए।', 'टेलीग्राम खोल रहा हूँ। भेजें दबाइए।']);
-    expect(cards).toContain('Ramesh को भेजूँ?');
-    expect(opened).toEqual([`https://t.me/+919999900000?text=${encodeURIComponent('5 मिनट में पहुँच रहा हूँ।')}`]);
-    expect(ctrl.getSnapshot().handoff?.fallbackUrl).toContain('sms:');
-  });
-
-  it('never opens on "no"', async () => {
-    const { ctrl, spoken, opened } = setup(['tell the customer I am at the gate', 'no'], app);
-    await ctrl.start();
-    expect(opened).toEqual([]);
-    expect(spoken.at(-1)).toBe('Cancelled.');
-  });
-
-  it('asks who and what when they are missing', async () => {
-    const { ctrl, spoken, opened } = setup(['send a telegram message', 'Priya', 'on my way', 'yes'], app);
-    await ctrl.start();
-    expect(spoken.slice(0, 3)).toEqual(['Who should I send it to?', 'What should I write?', `Send to Priya Sharma: "I'm on the way."? Say yes or no.`]);
-    expect(opened[0]).toBe(`https://t.me/+919999900003?text=${encodeURIComponent("I'm on the way.")}`);
-  });
-
-  it('uses the platform link (Android tg://)', async () => {
-    const messageUrl = (ph: string, t: string) => `tg://resolve?phone=${ph.replace(/\D/g, '')}&text=${encodeURIComponent(t)}`;
-    const { ctrl, opened } = setup(['tell the customer I have arrived', 'yes'], { ...app, messageUrl });
-    await ctrl.start();
-    expect(opened[0]).toBe(`tg://resolve?phone=919999900000&text=${encodeURIComponent("I've arrived.")}`);
+  it('switch OFF: taps work as a test without a microphone and keep the conversation', async () => {
+    const s = setup([]);
+    await s.ctrl.answer('Shivajinagar chalo');
+    await s.ctrl.answer('हाँ');
+    expect(s.opened).toEqual([ROUTE.web_url]);
+    expect(s.ctrl.getSnapshot().state).toBe('idle');
   });
 });

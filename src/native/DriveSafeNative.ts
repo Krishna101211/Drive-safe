@@ -17,7 +17,8 @@ export interface DriveSafeNativePlugin {
   speak(opts: { text: string; lang: string }): Promise<void>;
   stopSpeaking(): Promise<void>;
 
-  /* hand-off */
+  /* hand-off: carries out the backend's action (Maps, call after हाँ, SMS after हाँ) */
+  act(action: Record<string, unknown>): Promise<{ result: 'opened' | 'called' | 'dialer' | 'sent' | 'composer' | 'failed' }>;
   openUrl(opts: { url: string }): Promise<{ opened: boolean }>;
   launchApp(opts: { packageName: string }): Promise<{ opened: boolean }>;
   isInstalled(opts: { packageName: string }): Promise<{ installed: boolean }>;

@@ -4,7 +4,12 @@ dist
 .git
 android
 *.log
-
+docs
+backend/.venv
+backend/data
+backend/tests
+**/__pycache__
+**/.pytest_cache
 # private notes that contain real API keys
 api keys for env
 *.secret
