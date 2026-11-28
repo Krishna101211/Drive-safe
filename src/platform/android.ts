@@ -5,16 +5,18 @@
  */
 import { webLang, type Action, type Lang } from '../core/types';
 import { DriveSafeNative } from '../native/DriveSafeNative';
+import { trace } from '../app/debug';
 
 /** Opens Maps (android_uri), places the call / sends the SMS when auto: true. Never blocks the voice loop. */
 export function openAction(action: Action): boolean {
-  void DriveSafeNative.act({ ...action }).catch(() => undefined);
+  trace('act ->', { type: action.type, auto: action.auto ?? false });
+  void DriveSafeNative.act({ ...action }).then((r) => trace('act <-', r)).catch((e) => trace('act !!', { error: String(e) }));
   return true;
 }
 
-/** A tap on the green hand-off button: open again (never auto-calls a second time: the dialer instead). */
+/** A tap on the green hand-off button / the island: open again. Never calls or sends a second time: dialer / SMS app. */
 export function reopenAction(action: Action): void {
-  void DriveSafeNative.act({ ...action, auto: action.type === 'message' ? action.auto : false }).catch(() => undefined);
+  void DriveSafeNative.act({ ...action, auto: false }).catch(() => undefined);
 }
 
 /** Phone's TextToSpeech in the reply's language (reply_lang). */

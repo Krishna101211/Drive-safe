@@ -19,6 +19,7 @@ from collections.abc import Awaitable, Callable
 from ..features import DEMO_CONTACTS
 from ..languages import codes
 from ..nlu import rules
+from ..nlu.names import clean_message, match_names
 from ..nlu.text import normalize
 from ..schemas import Action, Card, Contact, Context, Handoff, Pending, TurnRequest, TurnResponse, Ui
 from . import actions
@@ -81,6 +82,8 @@ class _Turn:
                 return STATUS["handoff_calling" if action.auto else "handoff_call"]
             if action.type == "message":
                 return STATUS["handoff_sms" if action.auto else "handoff_message"]
+            if action.type == "ride":
+                return STATUS["handoff_ride"]
             return STATUS["handoff_maps"]
         if screen == "unclear":
             return STATUS["unclear"].format(used=min(misses, MAX_MISSES), max=MAX_MISSES)
@@ -88,12 +91,14 @@ class _Turn:
 
     def _handoff(self, text: str, action: Action) -> Handoff:
         kind = ("calling" if action.auto else "call") if action.type == "call" else \
-            ("sms" if action.auto else "telegram") if action.type == "message" else "maps"
+            ("sms" if action.auto else "telegram") if action.type == "message" else \
+            "ride" if action.type == "ride" else "maps"
         prefix, button, hint = HANDOFF[kind].get(self.lang) or HANDOFF[kind]["en"]
         sub = prefix if action.type == "open_maps" else f"{prefix} · {action.label}"
         if action.type == "call" and action.phone:
             sub = f"{prefix} · {action.label} · {pretty_phone(action.phone)}"
-        return Handoff(icon={"maps": "maps", "call": "call", "calling": "call", "telegram": "telegram", "sms": "telegram"}[kind],
+        return Handoff(icon={"maps": "maps", "call": "call", "calling": "call", "telegram": "telegram", "sms": "telegram",
+                             "ride": "ride"}[kind],
                        title=text, subtitle=sub,
                        button=button, hint=hint)
 
@@ -117,6 +122,11 @@ class _Turn:
             picked = self.pick(p, text)
             if picked:
                 return picked
+
+        ride = rules.ride_request(text) if self.features.get("rides") else None
+        if ride:
+            self.intent = {"intent": "ride", **ride}
+            return self.ride(ride)
 
         u = await self.understand_text(text, p.ask if p else "request")
         if u["intent"] in ("cancel", "repeat", "end"):
@@ -250,6 +260,13 @@ class _Turn:
         self.intent = {"intent": yn}
         if yn == "yes":
             return self.execute(p)
+        if p.intent in ("call", "message") and yn == "no":
+            # "नहीं, आदित्य को call करो": a correction in the same breath -> do that instead of just cancelling
+            rest = rules.strip_yes_no(text)
+            if rest and len(normalize(rest).split()) >= 2:
+                u = await self.understand_text(rest, "request")
+                if u["intent"] in ("call", "message", "ride", "directions", "search_nearby"):
+                    return self.decide(self.merge(u, rest))
         if p.intent in _ROUTE_INTENTS:
             if correction and normalize(correction) != normalize(p.destination or ""):  # "nahi, Koregaon Park"
                 return self.route({"destination": correction, "mode": p.mode, "origin": p.origin, "stops": [],
@@ -265,6 +282,8 @@ class _Turn:
             return self.call_now(p.contact)
         if p.intent == "message" and p.contact and p.message:
             return self.message_now(p.contact, p.message)
+        if p.intent == "ride":
+            return self.ride_now(p.app or "uber", p.destination, p.origin)
         return self.miss()
 
     def _card_for(self, p: Pending) -> Card | None:
@@ -277,6 +296,9 @@ class _Turn:
         if p.intent == "message" and p.contact:
             return Card(icon="telegram", title=p.contact.name, subtitle=f"“{p.message}”", question=self.ctx.last_reply or "",
                         hint=YES_NO_HINT)
+        if p.intent == "ride" and p.destination:
+            return Card(icon="ride", title=p.origin or p.destination, subtitle=actions.RIDE_APPS[p.app or "uber"][0],
+                        question=self.ctx.last_reply or "", hint=YES_NO_HINT)
         return None
 
     def _route_card(self, said: str, mode: str, question: str) -> Card:
@@ -400,13 +422,9 @@ class _Turn:
         if n == "customer" or rules.mentions_customer(name):
             phone = self.job.get("customer_phone")
             return [Contact(name=self.job.get("customer_name") or "Customer", phone=phone)] if phone else []
-        q = n.split()
-        hits = []
-        for c in self.contacts():
-            tokens = [t for nm in [c.name, *c.aliases] for t in normalize(nm).split()]
-            if all(any(t.startswith(qt) for t in tokens) for qt in q):
-                hits.append(c)
-        return hits
+        # by sound, not spelling: "राहुल" finds "Rahul Sharma", "Shrayas" finds "Shreyas" (nlu/names.py)
+        contacts = self.contacts()
+        return [contacts[i] for i in match_names(name, [[c.name, *c.aliases] for c in contacts])]
 
     def _contact_step(self, intent: str, name: str | None, message: str | None = None) -> TurnResponse | Contact:
         """Who? -> 0 found / several (which one?) / exactly one (returned)."""
@@ -429,9 +447,7 @@ class _Turn:
     def pick(self, p: Pending, text: str) -> TurnResponse | None:
         """Answer to 'कौन से: Kumar या Patil?'. None = not a pick, understand it normally."""
         words = rules.extract_place(text) or text
-        q = normalize(words).split()
-        hits = [c for c in p.options
-                if q and all(any(t.startswith(qt) for t in normalize(" ".join([c.name, *c.aliases])).split()) for qt in q)]
+        hits = [p.options[i] for i in match_names(words, [[c.name, *c.aliases] for c in p.options])]
         if len(hits) != 1:
             return None
         self.intent = {"intent": p.intent, "contact": hits[0].name}
@@ -460,13 +476,38 @@ class _Turn:
             return self.say("callingNow", {"name": c.name}, action=actions.call(c.phone, c.name, auto=True), end=True)
         return self.say("callOpening", action=actions.call(c.phone, c.name), end=True)
 
+    # =============== v3: book a ride (the rider taps Confirm in the cab app) ===============
+    def ride(self, r: dict) -> TurnResponse:
+        app = r.get("app") or "uber"
+        name = actions.RIDE_APPS[app][0]
+        if not r.get("destination"):  # "Uber kholo": just open it
+            return self.say("rideOpenApp", {"app": name}, action=actions.ride(app, None, None), end=True)
+        place, said, _ = self.resolve(r["destination"])
+        if place is None:  # e.g. "ghar" without a saved home: say why, ask where to go
+            return self.ask(said, Pending(ask="destination", intent="directions"))
+        self.highlight = said
+        q = render("confirmRide", self.lang, {"place": said, "app": name})
+        # origin carries the spoken name for the card; destination the full place sent to the app
+        return self.out(q, pending=Pending(ask="confirm", intent="ride", destination=place, origin=said, app=app),
+                        card=Card(icon="ride", title=said, subtitle=name, question=q, hint=YES_NO_HINT))
+
+    def ride_now(self, app: str, place: str | None, said: str | None) -> TurnResponse:
+        name = actions.RIDE_APPS.get(app, actions.RIDE_APPS["uber"])[0]
+        self.highlight = said or place
+        return self.say("rideOpening", {"app": name}, action=actions.ride(app, place, said), end=True)
+
     # =============== v2: messages (Telegram, SMS fallback) ===============
     def message(self, u: dict) -> TurnResponse:
         known = getattr(self, "_known_contact", None)
+        # the message must not repeat the person or the command ("मम्मी को बोलो खाना रख देना" -> "खाना रख देना");
+        # "message Rahul" leaves nothing to send, so DriveSafe asks what to write
+        text = clean_message(u.get("message"), known.name if known else u.get("contact"))
         if known:
-            return self._confirm_contact("message", known, u.get("message"))
-        step = self._contact_step("message", u.get("contact"), u.get("message"))
-        return step if isinstance(step, TurnResponse) else self._confirm_contact("message", step, u.get("message"))
+            return self._confirm_contact("message", known, text)
+        step = self._contact_step("message", u.get("contact"), text)
+        if isinstance(step, TurnResponse):
+            return step
+        return self._confirm_contact("message", step, clean_message(text, step.name))
 
     def message_now(self, c: Contact, text: str) -> TurnResponse:
         """After हाँ. Android: the app sends an SMS itself. Website: Telegram opens with the text typed (tap Send)."""

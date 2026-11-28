@@ -57,8 +57,15 @@ export const QuestionIcon = ({ size = 34, className }: P) => svg(size, className
 export const GearIcon = ({ size = 18, className }: P) => svg(size, className,
   <path d="M10.3 2.5h3.4l.5 2.4 1.6.9 2.3-.8 1.7 3-1.8 1.6v1.8l1.8 1.6-1.7 3-2.3-.8-1.6.9-.5 2.4h-3.4l-.5-2.4-1.6-.9-2.3.8-1.7-3 1.8-1.6v-1.8L4.2 8l1.7-3 2.3.8 1.6-.9.5-2.4ZM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" fill="currentColor" fillRule="evenodd" />);
 
+/** A car seen from the front (cab apps: Uber, Ola, Rapido). */
+export const CarIcon = ({ size = 22, className }: P) => svg(size, className, <>
+  <path d="M5.5 10.5 7.3 6a2 2 0 0 1 1.9-1.3h5.6A2 2 0 0 1 16.7 6l1.8 4.5A2.5 2.5 0 0 1 20 12.8V17a1 1 0 0 1-1 1h-1v1.2a1 1 0 0 1-2 0V18H8v1.2a1 1 0 0 1-2 0V18H5a1 1 0 0 1-1-1v-4.2a2.5 2.5 0 0 1 1.5-2.3ZM7.7 10h8.6l-1.3-3.2a.8.8 0 0 0-.7-.5H9.7a.8.8 0 0 0-.7.5L7.7 10Z" fill="currentColor" />
+  <circle cx="7.5" cy="13.8" r="1.3" fill="var(--glyph-hole, #1B1B2F)" />
+  <circle cx="16.5" cy="13.8" r="1.3" fill="var(--glyph-hole, #1B1B2F)" />
+</>);
+
 /** App disc: a solid colour circle with a white glyph (design "Bold filled"). */
-export type AppKind = 'maps' | 'call' | 'telegram' | 'delivery' | 'search' | 'traffic';
+export type AppKind = 'maps' | 'call' | 'telegram' | 'delivery' | 'search' | 'traffic' | 'ride';
 const DISC: Record<AppKind, { cls: string; glyph: (p: P) => ReactNode }> = {
   maps: { cls: 'disc-maps', glyph: PinIcon },
   call: { cls: 'disc-call', glyph: PhoneIcon },
@@ -66,6 +73,7 @@ const DISC: Record<AppKind, { cls: string; glyph: (p: P) => ReactNode }> = {
   delivery: { cls: 'disc-delivery', glyph: BagIcon },
   search: { cls: 'disc-maps', glyph: SearchIcon },
   traffic: { cls: 'disc-maps', glyph: PinIcon },
+  ride: { cls: 'disc-delivery', glyph: CarIcon }, // mango, like the old delivery disc: four distinct colours
 };
 
 export function AppDisc({ kind, size = 36 }: { kind: AppKind; size?: number }) {

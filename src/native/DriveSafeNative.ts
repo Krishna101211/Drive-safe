@@ -12,9 +12,15 @@ export interface DriveSafeNativePlugin {
   speechAvailable(): Promise<{ available: boolean }>;
   listen(opts: { lang: string }): Promise<{ text: string; confidence: number }>;
   stopListening(): Promise<void>;
+  /** records ONE sentence natively (works behind Maps); rejects no-speech / not-allowed / aborted */
+  recordUtterance(opts?: { maxWaitMs?: number; endSilenceMs?: number; minSpeechMs?: number; maxSpeechMs?: number }): Promise<{ wav: string }>;
+  stopRecording(): Promise<void>;
 
   /* text -> speech (Android TextToSpeech). Resolves when the sentence has been spoken. */
   speak(opts: { text: string; lang: string }): Promise<void>;
+  /** plays a WAV (base64) natively and resolves when it ends: works behind other apps */
+  playAudio(opts: { wav: string }): Promise<void>;
+  stopAudio(): Promise<void>;
   stopSpeaking(): Promise<void>;
 
   /* hand-off: carries out the backend's action (Maps, call after हाँ, SMS after हाँ) */
@@ -22,6 +28,12 @@ export interface DriveSafeNativePlugin {
   openUrl(opts: { url: string }): Promise<{ opened: boolean }>;
   launchApp(opts: { packageName: string }): Promise<{ opened: boolean }>;
   isInstalled(opts: { packageName: string }): Promise<{ installed: boolean }>;
+
+  /* every permission at the start: microphone, contacts, phone calls, SMS */
+  requestAll(): Promise<{ microphone: boolean; contacts: boolean; phone: boolean; sms: boolean }>;
+
+  /* the rider's contacts (asks the Contacts permission first; max 200) */
+  loadContacts(): Promise<{ granted: boolean; contacts: { name: string; phone: string }[] }>;
 
   /* microphone permission */
   checkMic(): Promise<{ granted: boolean }>;
@@ -42,7 +54,7 @@ export interface DriveSafeNativePlugin {
   bringToFront(): Promise<void>;
 
   addListener(event: 'speechPartial', fn: (e: { text: string }) => void): Promise<PluginListenerHandle>;
-  addListener(event: 'islandTap' | 'islandYes' | 'islandNo' | 'appPause' | 'appResume', fn: () => void): Promise<PluginListenerHandle>;
+  addListener(event: 'islandTap' | 'islandYes' | 'islandNo' | 'islandAction' | 'appPause' | 'appResume', fn: () => void): Promise<PluginListenerHandle>;
 }
 
 export const DriveSafeNative = registerPlugin<DriveSafeNativePlugin>('DriveSafeNative');

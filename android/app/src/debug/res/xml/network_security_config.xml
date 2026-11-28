@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DEBUG BUILDS ONLY (docs/ANDROID_DEVELOPER_GUIDE.md, section 1): plain http:// to the laptop running the backend.
+     Release builds do not have this file, so they only talk to https:// servers. -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">10.0.2.2</domain>        <!-- the laptop, seen from the Android emulator -->
+        <domain includeSubdomains="false">192.168.0.106</domain>   <!-- laptop Wi-Fi -->
+        <domain includeSubdomains="false">192.168.1.126</domain>   <!-- laptop Ethernet -->
+        <domain includeSubdomains="false">127.0.0.1</domain>     <!-- the laptop over the USB cable (adb reverse tcp:3000 tcp:3000) -->
+    </domain-config>
+</network-security-config>

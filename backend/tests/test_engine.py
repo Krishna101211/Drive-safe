@@ -284,3 +284,11 @@ def test_android_sends_the_sms_itself_after_yes_by_voice():
     assert done.action.android_uri == "sms:+919999900000?body=5%20minute%20mein%20aa%20raha%20hoon"
     assert done.action.fallback_url.startswith("https://t.me/+919999900000?text=")  # Telegram still one tap away
     assert done.reply == "Ramesh को message भेज रहा हूँ।" and done.ui.status == "मैसेज जा रहा है · Sending SMS"
+
+
+def test_no_with_a_new_name_calls_that_person_instead():
+    m = model(**{"Ramesh Kumar ko call karo": {"intent": "call", "contact": "Ramesh Kumar"},
+                 "Priya ko call karo": {"intent": "call", "contact": "Priya"}})
+    _, card, fixed = talk("Ramesh Kumar ko call karo", "nahi, Priya ko call karo", lang="hinglish", understand=m)
+    assert card.expect == "confirm"
+    assert fixed.expect == "confirm" and "Priya" in fixed.reply and fixed.action is None   # asks again: never calls on "no"

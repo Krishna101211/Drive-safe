@@ -49,7 +49,9 @@ import java.util.Map;
         @Permission(alias = "microphone", strings = { Manifest.permission.RECORD_AUDIO }),
         // asked the first time the rider confirms a call / an SMS with हाँ (guide 4.6)
         @Permission(alias = "phone", strings = { Manifest.permission.CALL_PHONE }),
-        @Permission(alias = "sms", strings = { Manifest.permission.SEND_SMS })
+        @Permission(alias = "sms", strings = { Manifest.permission.SEND_SMS }),
+        // asked the first time the rider says "call <name>" / "message <name>" (guide 2c)
+        @Permission(alias = "contacts", strings = { Manifest.permission.READ_CONTACTS })
     }
 )
 public class DriveSafeNativePlugin extends Plugin {
@@ -218,6 +220,177 @@ public class DriveSafeNativePlugin extends Plugin {
         }
     }
 
+    /* ======================= recorder (guide 4.1): one sentence as 16 kHz WAV ======================= */
+
+    private volatile boolean recording = false;
+    private volatile boolean stopRecord = false;
+
+    /**
+     * Records ONE sentence with a noise-adaptive voice detector and resolves { wav: base64 }.
+     * Runs in DriveSafe's own process, so it keeps working behind Maps while the foreground service
+     * (type microphone) is running. Silence is never uploaded: rejects "no-speech" if nobody spoke.
+     */
+    @PluginMethod
+    public void recordUtterance(PluginCall call) {
+        if (getPermissionState("microphone") != PermissionState.GRANTED) { call.reject("not-allowed"); return; }
+        final int maxWaitMs = call.getInt("maxWaitMs", 6000);
+        final int endSilenceMs = call.getInt("endSilenceMs", 800);
+        final int minSpeechMs = call.getInt("minSpeechMs", 300);
+        final int maxSpeechMs = call.getInt("maxSpeechMs", 8000);
+        stopRecord = true; // stop any recording still running
+        new Thread(() -> {
+            while (recording) { try { Thread.sleep(10); } catch (InterruptedException ignored) {} }
+            stopRecord = false;
+            recording = true;
+            try {
+                byte[] wav = record(maxWaitMs, endSilenceMs, minSpeechMs, maxSpeechMs);
+                if (stopRecord) { call.reject("aborted"); return; }
+                if (wav == null) { call.reject("no-speech"); return; }
+                JSObject r = new JSObject();
+                r.put("wav", android.util.Base64.encodeToString(wav, android.util.Base64.NO_WRAP));
+                call.resolve(r);
+            } catch (SecurityException e) {
+                call.reject("not-allowed");
+            } catch (Exception e) {
+                call.reject("audio-capture");
+            } finally {
+                recording = false;
+            }
+        }, "ds-recorder").start();
+    }
+
+    @PluginMethod
+    public void stopRecording(PluginCall call) {
+        stopRecord = true;
+        call.resolve();
+    }
+
+    @android.annotation.SuppressLint("MissingPermission") // checked in recordUtterance()
+    private byte[] record(int maxWaitMs, int endSilenceMs, int minSpeechMs, int maxSpeechMs) {
+        final int rate = 16000;
+        int minBuf = android.media.AudioRecord.getMinBufferSize(rate, android.media.AudioFormat.CHANNEL_IN_MONO,
+            android.media.AudioFormat.ENCODING_PCM_16BIT);
+        // MIC (not VOICE_RECOGNITION): many phones give VOICE_RECOGNITION a very low, un-boosted level
+        android.media.AudioRecord rec = new android.media.AudioRecord(android.media.MediaRecorder.AudioSource.MIC,
+            rate, android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT, Math.max(minBuf * 2, 6400));
+        if (rec.getState() != android.media.AudioRecord.STATE_INITIALIZED) { rec.release(); throw new IllegalStateException("mic"); }
+        if (android.media.audiofx.NoiseSuppressor.isAvailable()) android.media.audiofx.NoiseSuppressor.create(rec.getAudioSessionId());
+        short[] frame = new short[rate / 50]; // 20 ms
+        java.io.ByteArrayOutputStream pcm = new java.io.ByteArrayOutputStream();
+        double floor = 120, peak = 0;
+        int speechMs = 0, silenceMs = 0, waited = 0;
+        boolean speaking = false;
+        java.util.ArrayDeque<short[]> preRoll = new java.util.ArrayDeque<>(); // quiet frames just before speech
+        rec.startRecording();
+        try {
+            while (!stopRecord) {
+                int n = rec.read(frame, 0, frame.length);
+                if (n <= 0) continue;
+                double sum = 0;
+                for (int i = 0; i < n; i++) sum += (double) frame[i] * frame[i];
+                double rms = Math.sqrt(sum / n);
+                if (rms > peak) peak = rms;
+                boolean loud = rms > Math.max(180, floor * 2.5); // adapts to traffic noise
+                if (!speaking) {
+                    waited += 20;
+                    if (loud) {
+                        // first loud frame: start with the 0.4 s before it, so the soft start of a name is kept
+                        if (speechMs == 0) for (short[] f : preRoll) writeShorts(pcm, f, f.length);
+                        speechMs += 20; writeShorts(pcm, frame, n);
+                        if (speechMs >= minSpeechMs) speaking = true;
+                    } else {
+                        speechMs = 0; pcm.reset(); floor = floor * 0.95 + rms * 0.05;
+                        preRoll.addLast(java.util.Arrays.copyOf(frame, n));
+                        if (preRoll.size() > 20) preRoll.removeFirst(); // 20 x 20 ms = 0.4 s
+                        if (waited >= maxWaitMs) return null;
+                    }
+                } else {
+                    writeShorts(pcm, frame, n); speechMs += 20;
+                    // end of the sentence: quieter than ~12% of the rider's own voice (room noise stays below that)
+                    boolean voice = rms > Math.max(Math.max(180, floor * 2.5), peak * 0.12);
+                    silenceMs = voice ? 0 : silenceMs + 20;
+                    if (silenceMs >= endSilenceMs || speechMs >= maxSpeechMs) break;
+                }
+            }
+        } finally {
+            rec.stop(); rec.release(); // always release the mic
+            android.util.Log.d("DSRecorder", "floor=" + (int) floor + " peak=" + (int) peak + " speaking=" + speaking + " speechMs=" + speechMs);
+        }
+        if (stopRecord || !speaking) return null;
+        return wav(pcm.toByteArray(), rate);
+    }
+
+    private static void writeShorts(java.io.ByteArrayOutputStream out, short[] s, int n) {
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(n * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < n; i++) b.putShort(s[i]);
+        out.write(b.array(), 0, n * 2);
+    }
+
+    private static byte[] wav(byte[] pcm, int rate) {
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(44 + pcm.length).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        b.put("RIFF".getBytes()).putInt(36 + pcm.length).put("WAVE".getBytes());
+        b.put("fmt ".getBytes()).putInt(16).putShort((short) 1).putShort((short) 1).putInt(rate).putInt(rate * 2)
+            .putShort((short) 2).putShort((short) 16);
+        b.put("data".getBytes()).putInt(pcm.length).put(pcm);
+        return b.array();
+    }
+
+    /* ======================= play Sarvam's voice (works behind other apps) ======================= */
+
+    private android.media.MediaPlayer player;
+    private PluginCall playCall;
+    private final Runnable playTimeout = this::finishPlay;
+
+    /** Plays a WAV (base64) and resolves when it has finished. A web page cannot play audio reliably in the background. */
+    @PluginMethod
+    public void playAudio(PluginCall call) {
+        String b64 = call.getString("wav", "");
+        if (b64 == null || b64.isEmpty()) { call.resolve(); return; }
+        main.post(() -> {
+            finishPlay();
+            try {
+                java.io.File f = java.io.File.createTempFile("ds-voice", ".wav", getContext().getCacheDir());
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+                    out.write(android.util.Base64.decode(b64, android.util.Base64.DEFAULT));
+                }
+                playCall = call;
+                player = new android.media.MediaPlayer();
+                player.setAudioAttributes(new android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build());
+                player.setDataSource(f.getAbsolutePath());
+                player.setOnCompletionListener(mp -> { f.delete(); finishPlay(); });
+                player.setOnErrorListener((mp, w, e) -> { f.delete(); finishPlay(); return true; });
+                player.prepare();
+                // safety net (native, not a web timer): never let a stuck player block the voice loop
+                main.postDelayed(playTimeout, player.getDuration() + 3000L);
+                player.start();
+            } catch (Exception e) {
+                finishPlay();
+                call.reject("audio");
+            }
+        });
+    }
+
+    @PluginMethod
+    public void stopAudio(PluginCall call) {
+        main.post(this::finishPlay);
+        call.resolve();
+    }
+
+    private void finishPlay() {
+        main.removeCallbacks(playTimeout);
+        if (player != null) {
+            try { player.release(); } catch (Exception ignored) {}
+            player = null;
+        }
+        if (playCall != null) {
+            PluginCall c = playCall;
+            playCall = null;
+            c.resolve();
+        }
+    }
+
     /* ======================= text -> speech ======================= */
 
     @PluginMethod
@@ -286,10 +459,28 @@ public class DriveSafeNativePlugin extends Plugin {
      * - message: auto + channel "sms" -> SmsManager sends it, else / no permission -> composer or Telegram link
      * Resolves { result: opened | called | dialer | sent | composer | failed }.
      */
+    private String lastAutoKey = "";
+    private long lastAutoAt = 0;
+
     @PluginMethod
     public void act(PluginCall call) {
         String type = call.getString("type", "");
         boolean auto = Boolean.TRUE.equals(call.getBoolean("auto", false));
+        if (auto) {
+            // safety: the same call / SMS is never carried out twice within 5 s (e.g. a double "हाँ")
+            String key = type + "|" + call.getString("android_uri", "") + "|" + call.getString("message", "");
+            long now = android.os.SystemClock.elapsedRealtime();
+            synchronized (this) {
+                if (key.equals(lastAutoKey) && now - lastAutoAt < 5000) {
+                    JSObject r = new JSObject();
+                    r.put("result", "duplicate");
+                    call.resolve(r);
+                    return;
+                }
+                lastAutoKey = key;
+                lastAutoAt = now;
+            }
+        }
         if ("call".equals(type) && auto && getPermissionState("phone") != PermissionState.GRANTED) {
             requestPermissionForAlias("phone", call, "actAfterPermission");
             return;
@@ -334,6 +525,8 @@ public class DriveSafeNativePlugin extends Plugin {
                 } else {
                     result = openView(uri) ? "composer" : (openView(call.getString("fallback_url", "")) ? "composer" : "failed");
                 }
+            } else if ("ride".equals(type)) {
+                result = openRide(uri, call.getString("app_package", ""), call.getString("fallback_url", "")) ? "opened" : "failed";
             } else {
                 result = openMaps(uri, web) ? "opened" : "failed";
             }
@@ -343,6 +536,33 @@ public class DriveSafeNativePlugin extends Plugin {
         JSObject r = new JSObject();
         r.put("result", result);
         call.resolve(r);
+    }
+
+    /**
+     * Cab app (v3). Uber: its official deep link opens "Choose a ride" with the drop filled in. Ola / Rapido: no public
+     * drop link, so the app just opens. Not installed: its Play Store page. The rider taps Confirm in the cab app:
+     * DriveSafe never books by itself.
+     */
+    private boolean openRide(String uri, String pkg, String store) {
+        Context ctx = getContext();
+        if (uri != null && !uri.isEmpty()) {
+            try {
+                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(uri));
+                if (pkg != null && !pkg.isEmpty()) i.setPackage(pkg);
+                ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                return true;
+            } catch (ActivityNotFoundException ignored) {
+                // fall through: launch by package, then the Play Store
+            }
+        }
+        if (pkg != null && !pkg.isEmpty()) {
+            Intent launch = ctx.getPackageManager().getLaunchIntentForPackage(pkg);
+            if (launch != null) {
+                ctx.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                return true;
+            }
+        }
+        return store != null && !store.isEmpty() && openView(store);
     }
 
     /** Google Maps first (turn-by-turn starts at once); the browser when Maps is not installed. */
@@ -381,6 +601,83 @@ public class DriveSafeNativePlugin extends Plugin {
         }
         r.put("installed", installed);
         call.resolve(r);
+    }
+
+    /* ======================= all permissions at the start (team decision 28 Nov) ======================= */
+
+    /** Asks for microphone, contacts, phone calls and SMS in one go; resolves which ones were allowed. */
+    @PluginMethod
+    public void requestAll(PluginCall call) {
+        requestPermissionForAliases(new String[] { "microphone", "contacts", "phone", "sms" }, call, "allResult");
+    }
+
+    @PermissionCallback
+    private void allResult(PluginCall call) {
+        JSObject r = new JSObject();
+        for (String alias : new String[] { "microphone", "contacts", "phone", "sms" }) {
+            r.put(alias, getPermissionState(alias) == PermissionState.GRANTED);
+        }
+        call.resolve(r);
+    }
+
+    /* ======================= contacts (guide 2c: profile.contacts) ======================= */
+
+    /** Asks for the Contacts permission if needed, then resolves { granted, contacts: [{name, phone}] } (max 200). */
+    @PluginMethod
+    public void loadContacts(PluginCall call) {
+        if (getPermissionState("contacts") == PermissionState.GRANTED) { readContacts(call); return; }
+        requestPermissionForAlias("contacts", call, "contactsResult");
+    }
+
+    @PermissionCallback
+    private void contactsResult(PluginCall call) {
+        if (getPermissionState("contacts") == PermissionState.GRANTED) readContacts(call);
+        else { JSObject r = new JSObject(); r.put("granted", false); r.put("contacts", new com.getcapacitor.JSArray()); call.resolve(r); }
+    }
+
+    private void readContacts(PluginCall call) {
+        new Thread(() -> {
+            com.getcapacitor.JSArray list = new com.getcapacitor.JSArray();
+            java.util.HashSet<String> seen = new java.util.HashSet<>();
+            String[] cols = {
+                android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER,
+            };
+            // favourites first, then A-Z (LAST_TIME_CONTACTED is empty since Android 10)
+            String order = android.provider.ContactsContract.Contacts.STARRED + " DESC, "
+                + android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC";
+            try (android.database.Cursor c = getContext().getContentResolver().query(
+                    android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI, cols, null, null, order)) {
+                while (c != null && c.moveToNext() && list.length() < 200) {
+                    String name = c.getString(0);
+                    String phone = normalizePhone(c.getString(1));
+                    if (name == null || name.trim().isEmpty() || phone == null) continue;
+                    String key = name.trim().toLowerCase(Locale.ROOT);
+                    if (!seen.add(key)) continue; // one number per name
+                    JSObject o = new JSObject();
+                    o.put("name", name.trim().length() > 60 ? name.trim().substring(0, 60) : name.trim());
+                    o.put("phone", phone);
+                    list.put(o);
+                }
+            } catch (Exception ignored) {
+                // no contacts provider: send none (the server then uses its demo contacts)
+            }
+            JSObject r = new JSObject();
+            r.put("granted", true);
+            r.put("contacts", list);
+            call.resolve(r);
+        }, "ds-contacts").start();
+    }
+
+    /** "098765 43210" -> "+919876543210"; keeps other country codes; null when it is not a phone number. */
+    private static String normalizePhone(String raw) {
+        if (raw == null) return null;
+        String d = raw.replaceAll("[^0-9+]", "");
+        if (d.startsWith("00")) d = "+" + d.substring(2);
+        if (d.startsWith("+")) return d.length() >= 8 && d.length() <= 16 ? d : null;
+        if (d.startsWith("0") && d.length() == 11) d = d.substring(1);
+        if (d.length() == 10) return "+91" + d;
+        return d.length() >= 8 && d.length() <= 15 ? "+" + d : null;
     }
 
     /* ======================= microphone permission ======================= */

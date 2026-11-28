@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { DriveController, Snapshot } from '../core/driveController';
 import { DriveSafeNative, type IslandMode } from '../native/DriveSafeNative';
+import { reopenAction } from '../platform/android';
 
 /** What the floating island shows. All words come from the backend's `ui` (or the live transcript). */
 export function islandView(s: Snapshot): { mode: IslandMode; title: string; text: string } {
@@ -18,6 +19,15 @@ export function islandView(s: Snapshot): { mode: IslandMode; title: string; text
  * when the rider leaves the app the island shows over Maps / the dialer and can take हाँ / ना.
  * Switching OFF removes it.
  */
+/** One tap = one answer: a second हाँ / ना within 1.5 s is dropped, so a call or SMS can never run twice. */
+let lastAnswerAt = 0;
+function once(): boolean {
+  const now = Date.now();
+  if (now - lastAnswerAt < 1500) return false;
+  lastAnswerAt = now;
+  return true;
+}
+
 export function useIsland(ctrl: DriveController, snap: Snapshot, onBackground: (bg: boolean) => void) {
   const bg = useRef(false);
   const last = useRef('');
@@ -37,8 +47,10 @@ export function useIsland(ctrl: DriveController, snap: Snapshot, onBackground: (
       DriveSafeNative.addListener('appPause', () => show(true)),
       DriveSafeNative.addListener('appResume', () => show(false)),
       DriveSafeNative.addListener('islandTap', () => ctrl.manualWake()),
-      DriveSafeNative.addListener('islandYes', () => void ctrl.answer(ctrl.getSnapshot().ui?.card?.yes ?? 'हाँ')),
-      DriveSafeNative.addListener('islandNo', () => void ctrl.answer(ctrl.getSnapshot().ui?.card?.no ?? 'ना')),
+      // tap on the island right after a call / message / route: open the dialer / SMS app / Maps again
+      DriveSafeNative.addListener('islandAction', () => { const a = ctrl.getSnapshot().action; if (a) reopenAction(a); }),
+      DriveSafeNative.addListener('islandYes', () => { if (once()) void ctrl.answer(ctrl.getSnapshot().ui?.card?.yes ?? 'हाँ'); }),
+      DriveSafeNative.addListener('islandNo', () => { if (once()) void ctrl.answer(ctrl.getSnapshot().ui?.card?.no ?? 'ना'); }),
     ];
     return () => { subs.forEach((p) => void p.then((h) => h.remove())); };
   }, [ctrl, onBackground]);

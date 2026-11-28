@@ -398,3 +398,28 @@ def detect_lang(text: str) -> str | None:
     if en >= 2 and en > hi:
         return "en"
     return None
+
+
+# ---------------- v3: book a ride ("Uber se Shivajinagar chalo", "cab book karo Hinjewadi ke liye") ----------------
+_RIDE = L.norm_list(L.RIDE)
+_RIDE_APPS = {app: L.norm_list(words) for app, words in L.RIDE_APPS.items()}
+_RIDE_WORDS = {w for phrase in L.RIDE + [x for ws in L.RIDE_APPS.values() for x in ws] for w in normalize(phrase).split()}
+_RIDE_GLUE = {"se", "से", "ke", "के", "liye", "लिए", "par", "पर", "tak", "तक", "karo", "करो", "kar", "कर", "do", "दो",
+              "bulao", "बुलाओ", "book", "बुक", "kholo", "खोलो", "open", "with", "by", "on", "in", "me", "mein", "में",
+              # verb forms speech-to-text keeps: "शिवाजी नगर जाने के लिए" -> "शिवाजी नगर"
+              "jaane", "jane", "jaana", "jana", "jaa", "ja", "जाने", "जाना", "जा", "hai", "है", "chalo", "चलो",
+              "chaliye", "चलिए", "pahunchna", "पहुँचना", "पहुंचना", "want", "go", "going", "need", "chahiye", "चाहिए"}
+
+
+def ride_request(text: str) -> dict | None:
+    """{'app': 'uber' | 'ola' | 'rapido' | None, 'destination': str | None} when the rider wants a cab, else None.
+
+    Only explicit cab words count ("cab", "taxi", "Uber", "ride book karo"), so "bike se Hinjewadi" stays a route.
+    """
+    p = pad(normalize(text))
+    if not _any(p, _RIDE):
+        return None
+    app = next((a for a, words in _RIDE_APPS.items() if _any(p, words)), None)
+    rest = " ".join(w for w in clean(text).split() if w.lower() not in _RIDE_WORDS | _RIDE_GLUE)
+    dest = extract_place(rest) if rest else ""
+    return {"app": app, "destination": dest or None}

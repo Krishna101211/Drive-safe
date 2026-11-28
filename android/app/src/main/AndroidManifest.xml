@@ -56,6 +56,8 @@
     <!-- after the rider says हाँ to "call Ramesh?" / "send this?" (guide 4.6); asked the first time they are needed -->
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.SEND_SMS" />
+    <!-- the rider's own contacts for "call Rahul" (asked the first time a name is said; sent only to our backend) -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
 
     <!-- Android 11+: say which other apps / services DriveSafe may look for. Nothing else is visible to it. -->

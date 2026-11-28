@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 FEATURES: dict[str, dict[str, bool]] = {
-    "v1": {"navigation": True, "call": False, "telegram": False, "work_apps": False},
-    "v2": {"navigation": True, "call": True, "telegram": True, "work_apps": False},
-    "v3": {"navigation": True, "call": True, "telegram": True, "work_apps": True},
+    "v1": {"navigation": True, "call": False, "telegram": False, "work_apps": False, "rides": False},
+    "v2": {"navigation": True, "call": True, "telegram": True, "work_apps": False, "rides": True},
+    "v3": {"navigation": True, "call": True, "telegram": True, "work_apps": True, "rides": True},
 }
 
 RELEASE_DEFAULT = "v2"  # v2 = maps + calls + Telegram messages

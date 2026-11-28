@@ -32,7 +32,7 @@ import androidx.core.app.ServiceCompat;
  *
  * Runs as a foreground service while DriveSafe is switched ON, so the microphone keeps working when
  * the rider leaves the app. The pill is only drawn while the app is minimised (and only with the
- * rider's "display over other apps" permission). Tap = talk, long-press = open DriveSafe.
+ * rider's "display over other apps" permission). Tap = open DriveSafe (or, right after a call / message, reopen the dialer / SMS app); hold = open DriveSafe.
  * Switching DriveSafe OFF stops this service and removes the island.
  */
 public class IslandService extends Service {
@@ -185,7 +185,7 @@ public class IslandService extends Service {
         bg.setCornerRadius(dp(30));
         pill.setBackground(bg);
         pill.setElevation(dp(8));
-        pill.setContentDescription("DriveSafe. Tap to talk, hold to open the app.");
+        pill.setContentDescription("DriveSafe. Tap to open the app.");
 
         orb = new View(this);
         pill.addView(orb, new LinearLayout.LayoutParams(dp(32), dp(32)));
@@ -221,10 +221,16 @@ public class IslandService extends Service {
         bLp.leftMargin = dp(8);
         pill.addView(no, bLp);
         pill.addView(yes, new LinearLayout.LayoutParams(bLp));
-        no.setOnClickListener(v -> DriveSafeNativePlugin.emit("islandNo"));
-        yes.setOnClickListener(v -> DriveSafeNativePlugin.emit("islandYes"));
+        // one tap = one answer: a double tap within 1 s is ignored (a "yes" must never place a call twice)
+        no.setOnClickListener(v -> { if (firstTap()) DriveSafeNativePlugin.emit("islandNo"); });
+        yes.setOnClickListener(v -> { if (firstTap()) DriveSafeNativePlugin.emit("islandYes"); });
 
-        pill.setOnClickListener(v -> DriveSafeNativePlugin.emit("islandTap"));
+        // DriveSafe always listens while ON, so a tap does not need to mean "talk": it opens what the rider expects
+        pill.setOnClickListener(v -> {
+            // within 30 s of a call / message / route: reopen it (dialer, SMS app, Maps); otherwise open DriveSafe
+            if (android.os.SystemClock.elapsedRealtime() - lastHandoffAt < 30_000) DriveSafeNativePlugin.emit("islandAction");
+            else openApp(this);
+        });
         pill.setOnLongClickListener(v -> { openApp(this); return true; });
     }
 
@@ -260,7 +266,21 @@ public class IslandService extends Service {
         orb.setBackground(d);
     }
 
+    private String currentMode = "idle";
+    private long lastTapAt = 0;
+
+    private boolean firstTap() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - lastTapAt < 1000) return false;
+        lastTapAt = now;
+        return true;
+    }
+    private long lastHandoffAt = -1_000_000;
+
     private void applyState(String mode, String t, String body, String yesText, String noText) {
+        currentMode = mode;
+        if ("done".equals(mode)) lastHandoffAt = android.os.SystemClock.elapsedRealtime();
+        else if (!"idle".equals(mode)) lastHandoffAt = -1_000_000; // a new conversation started
         if (pill == null) return;
         main.removeCallbacks(collapse);
         boolean idle = "idle".equals(mode);

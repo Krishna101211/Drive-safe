@@ -97,6 +97,28 @@ def search_nearby(query: str) -> Action:
                   android_uri=f"geo:0,0?q={_q(query)}")
 
 
+# ---------- v3: book a ride. The cab app opens with the drop filled in; the rider taps Confirm there. ----------
+RIDE_APPS = {
+    "uber": ("Uber", "com.ubercab"),
+    "ola": ("Ola", "com.olacabs.customer"),
+    "rapido": ("Rapido", "com.rapido.passenger"),
+}
+
+
+def ride(app: str, place: str | None, label: str | None) -> Action:
+    """Uber: its official deep link (developer.uber.com/docs/deep-linking): pickup = current location, drop filled in,
+    the rider lands on "Choose a ride" and taps Confirm. Ola / Rapido have no public drop link: the app just opens."""
+    name, pkg = RIDE_APPS.get(app, RIDE_APPS["uber"])
+    store = f"https://play.google.com/store/apps/details?id={pkg}"
+    if app == "uber" or app not in RIDE_APPS:
+        uri = "uber://?action=setPickup&pickup=my_location"
+        if place:
+            uri += f"&dropoff%5Bnickname%5D={_q(label or place)}&dropoff%5Bformatted_address%5D={_q(place)}"
+        return Action(type="ride", label=label or name, web_url="https://m.uber.com/", android_uri=uri,
+                      fallback_url=store, app_package=pkg)
+    return Action(type="ride", label=label or name, web_url=store, android_uri="", fallback_url=store, app_package=pkg)
+
+
 # ---------- v2: calls and messages. The rider always makes the final tap (Call / Send). ----------
 def call(phone: str, name: str, auto: bool = False) -> Action:
     """tel:. Website: the phone's dialer opens with the number (browsers can't place calls).

@@ -14,8 +14,8 @@ type Props = { settings: Settings; onSetup: () => void };
 const DOCK: { kind: AppKind; label: string; say: Record<'hi' | 'en', string> }[] = [
   { kind: 'maps', label: 'Maps', say: { hi: 'मैप्स खोलो', en: 'Open maps' } },
   { kind: 'call', label: 'Call', say: { hi: 'कॉल करो', en: 'Make a call' } },
-  { kind: 'telegram', label: 'Telegram', say: { hi: 'मैसेज भेजो', en: 'Send a message' } },
-  { kind: 'delivery', label: 'Delivery', say: { hi: 'मेरा डिलीवरी ऐप खोलो', en: 'Open my delivery app' } },
+  { kind: 'telegram', label: 'Message', say: { hi: 'मैसेज भेजो', en: 'Send a message' } }, // sent as SMS on the phone
+  { kind: 'ride', label: 'Ride', say: { hi: 'कैब बुक करो', en: 'Book a cab' } }, // opens Uber (say a place for the drop)
 ];
 
 function orbState(s: Snapshot): OrbState {

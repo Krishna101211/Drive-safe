@@ -12,7 +12,7 @@ const PHRASES: { kind: AppKind; text: string }[] = [
   { kind: 'maps', text: 'शिवाजीनगर चलो' },
   { kind: 'call', text: 'Call the customer' },
   { kind: 'telegram', text: 'कस्टमर को बोलो 5 मिनट में आ रहा हूँ' },
-  { kind: 'delivery', text: 'पास में पेट्रोल पंप दिखाओ' },
+  { kind: 'ride', text: 'Uber से शिवाजीनगर चलो' },
 ];
 
 /** The "Opens" row. A tap starts that kind of request. */
@@ -20,7 +20,7 @@ const OPENS: { kind: AppKind; label: string; say: Record<UiLang, string> }[] = [
   { kind: 'maps', label: 'Maps', say: { hi: 'मैप्स खोलो', en: 'Open maps' } },
   { kind: 'call', label: 'Call', say: { hi: 'कॉल करो', en: 'Make a call' } },
   { kind: 'telegram', label: 'Telegram', say: { hi: 'मैसेज भेजो', en: 'Send a message' } },
-  { kind: 'delivery', label: 'Delivery', say: { hi: 'मेरा डिलीवरी ऐप खोलो', en: 'Open my delivery app' } },
+  { kind: 'ride', label: 'Ride', say: { hi: 'कैब बुक करो', en: 'Book a cab' } },
 ];
 
 function orbState(s: Snapshot): OrbState {

@@ -14,7 +14,7 @@ Lang = Literal["hi", "en", "hinglish"]
 Asked = Literal["request", "destination", "query", "confirm", "who", "message", "pick"]
 Mode = Literal["two_wheeler", "driving", "walking", "transit"]
 Screen = Literal["listening", "confirm", "handoff", "unclear", "gave_up"]
-Icon = Literal["maps", "call", "telegram", "delivery", "search", "traffic"]
+Icon = Literal["maps", "call", "telegram", "delivery", "search", "traffic", "ride"]
 
 
 class SavedPlace(BaseModel):
@@ -41,7 +41,7 @@ class Pending(BaseModel):
     """What DriveSafe just asked, plus what the rider already told us (kept while we ask for the missing part)."""
     ask: Asked
     intent: Literal["directions", "change_destination", "search_nearby", "show_place", "route_info", "traffic",
-                    "call", "message"] | None = None
+                    "call", "message", "ride"] | None = None
     destination: str | None = None
     origin: str | None = None
     mode: Mode | None = None
@@ -50,6 +50,7 @@ class Pending(BaseModel):
     contact: Contact | None = None
     message: str | None = Field(default=None, max_length=200)
     options: list[Contact] = Field(default_factory=list, max_length=5, description="choices for 'which Ramesh?'")
+    app: Literal["uber", "ola", "rapido"] | None = Field(default=None, description="v3 ride: which cab app")
 
 
 class Context(BaseModel):
@@ -71,11 +72,12 @@ class TurnRequest(BaseModel):
 
 
 class Action(BaseModel):
-    type: Literal["directions", "route_preview", "open_maps", "search", "show_place", "traffic", "call", "message"]
+    type: Literal["directions", "route_preview", "open_maps", "search", "show_place", "traffic", "call", "message", "ride"]
     label: str
     web_url: str = Field(description="Open this on the website (Maps URL, tel:, t.me link)")
     android_uri: str = Field(description="Android Intent.ACTION_VIEW: google.navigation: / geo: / tel: / t.me / Maps URL")
     fallback_url: str | None = Field(default=None, description="If the first app is missing, e.g. sms: when Telegram is not installed")
+    app_package: str | None = Field(default=None, description="v3 ride: Android package of the cab app (open it; Play Store if missing)")
     mode: Mode | None = None
     origin: str | None = Field(default=None, description="null = from the current location")
     stops: list[str] = Field(default_factory=list, description="places to pass on the way (max 3)")

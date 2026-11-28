@@ -157,3 +157,10 @@ HALLUCINATIONS = {"thank you", "thanks for watching", "thank you for watching", 
 
 def norm_list(words: list[str]) -> list[str]:
     return sorted({normalize(w) for w in words if normalize(w)}, key=len, reverse=True)
+
+# v3: book a ride. The cab app opens with the drop filled in; the rider taps Confirm in that app.
+RIDE = ["cab", "cabs", "taxi", "कैब", "टैक्सी", "ride book", "book a ride", "book ride", "book a cab", "book cab",
+        "cab book", "cab bulao", "cab bula do", "taxi bulao", "auto book", "auto bulao", "auto bula do", "ऑटो बुक",
+        "ऑटो बुलाओ", "कैब बुक", "कैब बुलाओ", "गाड़ी बुक", "गाड़ी बुलाओ", "gaadi book", "gadi book", "ride",
+        "uber", "उबर", "ola", "ओला", "rapido", "रैपिडो", "रेपिडो", "book karo", "बुक करो", "book kar do", "बुक कर दो"]
+RIDE_APPS = {"uber": ["uber", "उबर"], "ola": ["ola", "ओला"], "rapido": ["rapido", "रैपिडो", "रेपिडो"]}

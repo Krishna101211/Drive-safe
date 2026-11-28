@@ -44,7 +44,9 @@ export type Pending = {
 export type TurnContext = { pending: Pending | null; last_reply: string | null; misses: number };
 
 export type Action = {
-  type: 'directions' | 'route_preview' | 'open_maps' | 'search' | 'show_place' | 'traffic' | 'call' | 'message';
+  type: 'directions' | 'route_preview' | 'open_maps' | 'search' | 'show_place' | 'traffic' | 'call' | 'message' | 'ride';
+  /** ride: Android package of the cab app (Uber / Ola / Rapido) */
+  app_package?: string | null;
   /** e.g. sms: when Telegram is not installed */
   fallback_url?: string | null;
   phone?: string | null;
@@ -76,7 +78,7 @@ export type TurnRequest = {
   spoken_lang?: 'en' | 'hi' | null;
 };
 
-export type UiIcon = 'maps' | 'call' | 'telegram' | 'delivery' | 'search' | 'traffic';
+export type UiIcon = 'maps' | 'call' | 'telegram' | 'delivery' | 'search' | 'traffic' | 'ride';
 /** What the website and the app show for a turn (built by the server so both always match). */
 export type Ui = {
   screen: 'listening' | 'confirm' | 'handoff' | 'unclear' | 'gave_up';

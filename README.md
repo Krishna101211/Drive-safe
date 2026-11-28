@@ -106,7 +106,7 @@ docker compose up --build
 # backend (Python 3.12)
 cd backend && python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/uvicorn app.main:app --reload --port 8000     # uses SQLite when DATABASE_URL is not set
-.venv/bin/python -m pytest                              # 132 tests, never call Sarvam/Groq
+.venv/bin/python -m pytest                              # 184 tests, never call Sarvam/Groq
 
 # website (second terminal)
 npm install && npm run dev        # http://localhost:5173 (API calls are proxied to :8000)
@@ -120,22 +120,46 @@ with the app screens from [design/app](design/app/) in `src/app/` and our own na
 **The backend is still the brain:** the app sends every sentence to `/api/v1/turn` (`platform: "android"`) and only
 renders the `ui` it gets back.
 
-| On the phone | How |
-|---|---|
-| Speech → text | Sarvam / Groq through the backend; the phone's own recogniser when the server has no key |
-| Voice | Sarvam through the backend; the phone's TextToSpeech in `reply_lang` otherwise |
-| Maps | `android_uri` in Google Maps (turn-by-turn starts at once), `web_url` if Maps is missing |
-| After हाँ (`auto: true`) | places the call (`ACTION_CALL`) / sends the SMS (`SmsManager`); permission asked the first time, dialer / composer if refused |
-| Floating island | over Maps and other apps while the switch is ON ("display over other apps", asked once in setup) |
+### What the rider can do (tested on a OnePlus Nord, Android 12)
 
-Build (Node, JDK 21, Android SDK). List the laptop addresses the phone may use; the app picks the first one that answers:
+| Say | DriveSafe | Then |
+|---|---|---|
+| "मुझे बाइक से हिंजवडी जाना है" | "हिंजवडी चलें?" (yes/no sheet) | हाँ → Google Maps turn-by-turn |
+| "Rahul ko call karo" | "Rahul Sharma को कॉल करूँ?" | हाँ → the call is placed |
+| "मम्मी को बोलो खाना रख देना" | "Mummy को भेजूँ: “खाना रख देना”?" | हाँ → SMS sent |
+| "Uber se Shivajinagar chalo" | "Shivajinagar के लिए Uber खोलूँ?" | हाँ → Uber opens on "Choose a ride" with the drop filled in; the rider taps Confirm |
+| "Ola kholo" / "Rapido bulao" | | the app opens (no public drop link) |
+| anything while Maps / Uber is on screen | the floating island shows the words and the question | tap हाँ / ना on the island |
+
+Nothing is called, sent, opened or booked without the rider's हाँ (voice or tap). A double "हाँ" can never call or send twice.
+
+### How the phone side works
+
+| Part | How |
+|---|---|
+| First start | **all permissions at once** (mic, contacts, calls, SMS, display over other apps), then a **spoken setup**: DriveSafe asks language, bike/car and city out loud and the rider answers by voice (chips work too) |
+| Speech → text | the phone records natively (voice detection with 0.4 s pre-roll, works behind Maps), Sarvam / Groq turn it into text through the backend; the phone's recogniser is the backup |
+| Voice | Sarvam through the backend, played natively (same voice inside the app and while floating). The phone's TextToSpeech is a fallback, **off** by default: `deviceVoiceFallback` in [src/config/voice.ts](src/config/voice.ts) |
+| Contacts | the rider's own contacts (max 200, favourites first) go with each request as `profile.contacts`; names are matched by sound (Indian accents, Hindi or English letters): [backend/app/nlu/names.py](backend/app/nlu/names.py) |
+| Maps | `android_uri` in Google Maps (turn-by-turn starts at once), `web_url` if Maps is missing |
+| Calls / SMS | after हाँ (`auto: true`): `ACTION_CALL` / `SmsManager`; dialer / SMS app if a permission was refused |
+| Rides | Uber's official deep link (`uber://?action=setPickup&pickup=my_location&dropoff[...]`, [developer.uber.com/docs/deep-linking](https://developer.uber.com/docs/deep-linking)); Ola / Rapido open by package; Play Store if not installed |
+| Floating island | over every app while the switch is ON (foreground service with a visible notification). Tap = open DriveSafe, or reopen the dialer / SMS / Maps right after a hand-off; हाँ / ना buttons for questions |
+| Debug trace | build with `VITE_DS_DEBUG=1`, then `adb logcat -s Capacitor/Console` shows `[DS]` lines: words heard, what the backend understood, which app opened. Off in normal builds (no transcripts in logs) |
+
+### Build and run on a phone
+
+Needs Node, JDK 21 and the Android SDK. List the addresses the phone may use; the app picks the first one that answers:
 ```bash
 npm install
-VITE_API_BASE="http://<laptop-wifi-ip>:3000,http://10.0.2.2:3000" npm run build
+VITE_API_BASE="http://127.0.0.1:3000,http://<laptop-wifi-ip>:3000,http://10.0.2.2:3000" npm run build
 npx cap sync android && cd android && ./gradlew assembleDebug   # -> app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/debug/app-debug.apk        # USB install (Play Protect blocks sideloading this app)
+adb reverse tcp:3000 tcp:3000                                   # phone's 127.0.0.1:3000 -> laptop backend over the USB cable
 ```
 Run the backend with `ALLOWED_ORIGINS=https://localhost` (and `--host 0.0.0.0` without Docker). Plain `http://` to the
 laptop works in **debug builds only** (`android/app/src/debug`); a release build needs the `https://` live link.
+Daily Sarvam budgets (`LIMIT_SARVAM_*` in `.env.example`) protect the credits: when used up, speech-to-text moves to Groq.
 
 ## Safety and honesty
 
