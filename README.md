@@ -52,7 +52,7 @@ API docs: **http://localhost:3000/api/docs**.
 ### Optional: the real voice engines
 
 ```bash
-cp .env.example .env      # put SARVAM_API_KEY and/or GROQ_API_KEY in .env
+cp .env.example .env      # Windows: copy .env.example .env ; then put SARVAM_API_KEY and/or GROQ_API_KEY in .env
 docker compose up --build
 ```
 - Sarvam AI (Indian-language speech-to-text and voice): https://dashboard.sarvam.ai
@@ -119,6 +119,8 @@ cd android && ./gradlew assembleDebug          # → android/app/build/outputs/a
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb reverse tcp:3000 tcp:3000
 ```
+- Windows PowerShell: run `$env:VITE_API_BASE="http://127.0.0.1:3000,http://10.0.2.2:3000"; npm run build`, and
+  `.\gradlew assembleDebug` inside `android`.
 - `VITE_API_BASE` lists the addresses the app may use; it picks the first one that answers `/api/health`.
 - Use `127.0.0.1`, not `localhost`: the app itself is served from `localhost` inside the phone.
 - Plain `http://` works in **debug builds only** (`android/app/src/debug`). A release build needs an `https://` server.
@@ -230,6 +232,18 @@ Today's usage: `GET /api/v1/stats`.
 cd backend && python -m pytest     # 184 backend tests
 npm test && npm run typecheck      # 35 website + app tests
 ```
+
+## 8. Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `docker compose` not found or "cannot connect to the Docker daemon" | Start **Docker Desktop** and wait until it says *running*. |
+| Port 3000 already in use | Stop the other program, or change `"3000:3000"` to `"3001:3000"` in `docker-compose.yml` and open http://localhost:3001. |
+| The website does not hear you | Use Chrome or Edge on **http://localhost:3000** (the mic works only on localhost or https) and allow the microphone. Or click a "Try saying" chip. |
+| "key not set · free voice" | Expected without keys. Add keys to `.env` (section 1) for the Sarvam voice. |
+| The app says it can't reach the server | Make sure `docker compose up` is running, then run `adb reverse tcp:3000 tcp:3000` again (needed after every replug). |
+| `adb install` blocked | Allow "Install via USB" in Developer options (some phones, e.g. Xiaomi, OnePlus), or accept the Play Protect prompt. |
+| A call or SMS opens the dialer / SMS app instead of acting | A permission was refused. Allow Phone and SMS for DriveSafe in Android settings. |
 
 ## Built during the hackathon (27–30 Nov 2026)
 
