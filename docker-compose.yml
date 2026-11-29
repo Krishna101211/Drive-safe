@@ -22,7 +22,7 @@ services:
       LIMIT_SARVAM_TTS_CHARS_PER_DAY: ${LIMIT_SARVAM_TTS_CHARS_PER_DAY:-3000}
       LIMIT_GROQ_STT_CALLS_PER_DAY: ${LIMIT_GROQ_STT_CALLS_PER_DAY:-1500}
       LIMIT_GROQ_LLM_CALLS_PER_DAY: ${LIMIT_GROQ_LLM_CALLS_PER_DAY:-800}
-      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://localhost,capacitor://localhost}   # the Android app (Capacitor) origins
       RELEASE: ${RELEASE:-v2}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:
